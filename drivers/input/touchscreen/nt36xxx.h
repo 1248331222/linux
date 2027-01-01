@@ -77,7 +77,7 @@
 #define TOUCH_FORCE_NUM				1000
 
 /* Enable only when module have tp reset pin and connected to host */
-#define NVT_TOUCH_SUPPORT_HW_RST 0
+#define NVT_TOUCH_SUPPORT_HW_RST 1
 
 /* ---Customerized func.--- */
 #define NVT_TOUCH_PROC							1
@@ -101,11 +101,12 @@
 #define POINT_DATA_CHECKSUM						1
 
 #define NVT_SUPER_RESOLUTION_10S                                        10
-#if NVT_SUPER_RESOLUTION_10S
-#define POINT_DATA_LEN							108
-#else
-#define POINT_DATA_LEN							65
-#endif
+/* NT36672C high-resolution event packets are 111 bytes, unlike the older
+ * xaga NT36672E format (108/65 bytes). Keep the checksum window at the common
+ * 65-byte header, which matches both the vendor no-flash driver and the
+ * protocol used by this TDDI touch controller.
+ */
+#define POINT_DATA_LEN							111
 #define POINT_DATA_CHECKSUM_LEN					65
 
 /* ---ESD Protect.--- */
@@ -153,6 +154,7 @@ struct nvt_ts_data {
 	uint8_t y_num;
 	uint16_t abs_x_max;
 	uint16_t abs_y_max;
+	bool panel_coords_valid;
 	uint8_t max_touch_num;
 	uint8_t max_button_num;
 	uint32_t int_trigger_type;

@@ -197,6 +197,15 @@ config ARCH_MEDIATEK
 	  This enables support for MediaTek MT27xx, MT65xx, MT76xx
 	  & MT81xx ARMv8 SoCs
 
+config OPLUS_QQCANDY
+	bool "OPPO K10 / OnePlus Ace Racing Edition (qqcandy) board"
+	depends on ARCH_MEDIATEK
+	help
+	  Embed and boot the OPPO K10 / OnePlus Ace Racing Edition (MT6895,
+	  codename qqcandy) board device tree instead of the xaga one.
+	  Enable this in the qqcandy configuration fragment
+	  (arch/arm64/configs/qqcandy.config).
+
 config XIAOMI_RUBENS
 	bool "Xiaomi Redmi K50 (rubens) board"
 	depends on ARCH_MEDIATEK

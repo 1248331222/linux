@@ -273,8 +273,21 @@ static irqreturn_t mt6375_irq_thread(int irq, void *data)
 
 	/* handle irq */
 	for (i = 0; i < MT6375_IRQ_REGS; i++) {
-		if (!evt[i] || i == (MT6375_GM30_EVT / 8))
+		if (!evt[i])
 			continue;
+		if (i == (MT6375_GM30_EVT / 8)) {
+			/*
+			 * GM30_EVT is already dispatched by the hard handler
+			 * above (the gauge/auxadc nested domain).  Still count
+			 * it as handled: returning IRQ_NONE for every gauge
+			 * event makes note_interrupt() disable the shared
+			 * MT6375 INT line after 100000 events, which kills
+			 * charger and Type-C interrupts for good.
+			 */
+			if (evt[i] & BIT(MT6375_GM30_EVT % 8))
+				handled = true;
+			continue;
+		}
 		for (j = 0; j < 8; j++) {
 			if (!(evt[i] & BIT(j)))
 				continue;

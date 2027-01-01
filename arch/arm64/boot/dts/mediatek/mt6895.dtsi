@@ -892,6 +892,11 @@
 			};
 		};
 
+		pericfg: pericfg@10003000 {
+			compatible = "mediatek,pericfg", "syscon";
+			reg = <0x10003000 0x1000>;
+		};
+
 		infracfg_ao_mem: infracfg_ao_mem@10002000 {
 			compatible = "mediatek,infracfg_ao_mem";
 			reg = <0x10002000 0x1000>;
@@ -2109,7 +2114,7 @@
 					compatible = "mediatek,mt6363-consys";
 				};
 
-				mt6363-auxadc {
+				mt6363_auxadc: mt6363-auxadc {
 					compatible = "mediatek,mt6363-auxadc";
 					#io-channel-cells = <1>;
 
@@ -2540,8 +2545,8 @@
 					#address-cells = <1>;
 					#size-cells = <1>;
 
-					fg_init { reg = <0 1>; };
-					fg_soc { reg = <1 1>; };
+					fg_init: fg_init { reg = <0 1>; };
+					fg_soc: fg_soc { reg = <1 1>; };
 					ext_32k { reg = <2 1>; bits = <6 1>; };
 				};
 
@@ -6233,14 +6238,15 @@ block_size = <0x1000>;
 		pins_int {
 			pinmux = <PINMUX_GPIO135__FUNC_GPIO135>;
 			input-enable;
-			bias-disable;
+			bias-pull-up;
 		};
 	};
 
 	ts_int_suspend: ts-int-suspend {
 		pins_int {
 			pinmux = <PINMUX_GPIO135__FUNC_GPIO135>;
-			output-low;
+			input-enable;
+			bias-pull-down;
 		};
 	};
 

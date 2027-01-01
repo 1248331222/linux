@@ -191,7 +191,9 @@ DTC_FLAGS_mt8395-radxa-nio-12l := -@
 
 # Always build the board DTB selected by the kernel configuration so it is
 # available for embedding and packaging.
-ifeq ($(CONFIG_XIAOMI_RUBENS),y)
+ifeq ($(CONFIG_OPLUS_QQCANDY),y)
+always-y += mt6895-oplus-qqcandy.dtb
+else ifeq ($(CONFIG_XIAOMI_RUBENS),y)
 always-y += mt6895-xiaomi-rubens.dtb
 else
 always-y += mt6895-xiaomi-xaga.dtb

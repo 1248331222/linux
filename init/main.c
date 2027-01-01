@@ -10,7 +10,9 @@
  *  Simplified starting of init:  Michael A. Griffith <grif@acm.org>
  */
 
-#define DEBUG		/* Enable initcall_debug */
+/* qqcandy: DEBUG left undefined.  With it set every pr_debug() in this file
+ * becomes KERN_INFO and floods the LK framebuffer console; initcall names are
+ * now emitted by the marker below at KERN_WARNING instead. */
 
 #include <linux/types.h>
 #include <linux/export.h>
@@ -1431,6 +1433,10 @@ int __init_or_module do_one_initcall(initcall_t fn)
 		return -EPERM;
 
 	do_trace_initcall_start(fn);
+	/* qqcandy: one line per initcall at a level the screen always shows, so
+	 * a hang leaves the name of the initcall that never returned on screen. */
+	if (initcall_debug)
+		pr_warn("initcall: %pS\n", fn);
 	ret = fn();
 	do_trace_initcall_finish(fn, ret);
 

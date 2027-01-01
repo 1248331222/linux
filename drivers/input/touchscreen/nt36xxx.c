@@ -738,8 +738,10 @@ info_retry:
 	ts->fw_ver = buf[1];
 	ts->x_num = buf[3];
 	ts->y_num = buf[4];
-	ts->abs_x_max = (uint16_t)((buf[5] << 8) | buf[6]);
-	ts->abs_y_max = (uint16_t)((buf[7] << 8) | buf[8]);
+	if (!ts->panel_coords_valid) {
+		ts->abs_x_max = (uint16_t)((buf[5] << 8) | buf[6]);
+		ts->abs_y_max = (uint16_t)((buf[7] << 8) | buf[8]);
+	}
 	ts->max_button_num = buf[11];
 
 	/* ---clear x_num, y_num if fw info is broken--- */
@@ -748,8 +750,10 @@ info_retry:
 		ts->fw_ver = 0;
 		ts->x_num = 18;
 		ts->y_num = 32;
-		ts->abs_x_max = TOUCH_DEFAULT_MAX_WIDTH;
-		ts->abs_y_max = TOUCH_DEFAULT_MAX_HEIGHT;
+		if (!ts->panel_coords_valid) {
+			ts->abs_x_max = TOUCH_DEFAULT_MAX_WIDTH;
+			ts->abs_y_max = TOUCH_DEFAULT_MAX_HEIGHT;
+		}
 		ts->max_button_num = TOUCH_KEY_NUM;
 
 		if(retry_count < 3) {
@@ -1055,6 +1059,7 @@ static int32_t nvt_parse_dt(struct device *dev)
 	struct device_node *temp, *np = dev->of_node;
 	int32_t ret = 0;
 	uint32_t temp_val;
+	uint32_t coords[2];
 
 #if NVT_TOUCH_SUPPORT_HW_RST
 	ts->reset_gpio = devm_gpiod_get(dev, "novatek,reset", GPIOD_OUT_LOW);
@@ -1101,6 +1106,13 @@ static int32_t nvt_parse_dt(struct device *dev)
 	if (ret) {
 		NVT_ERR("no support, use default factors 1.0  for super resolution\n");
 		ts->super_resolution_factor = 1;
+	}
+
+	if (!of_property_read_u32_array(np, "touchpanel,panel-coords", coords, 2)) {
+		ts->abs_x_max = coords[0];
+		ts->abs_y_max = coords[1];
+		ts->panel_coords_valid = true;
+		NVT_LOG("panel-coords=%u,%u\n", coords[0], coords[1]);
 	}
 
 #ifdef  SUPPORT_GAME_VERSION2
@@ -1283,7 +1295,19 @@ bool is_lockdown_empty(u8 *lockdown)
 static int nvt_read_hw_lockdown(u8 *lockdown)
 {
 	unsigned long timeout = jiffies + msecs_to_jiffies(NVT_LOCKDOWN_TIMEOUT_MS);
+	u32 tp_vendor;
 	int ret;
+
+	/* qqcandy (non-xaga): use the validated DT tp-vendor instead of DDIC lockdown. */
+	if (!of_machine_is_compatible("xiaomi,xaga")) {
+		memset(lockdown, 0, NVT_LOCKDOWN_SIZE);
+		ret = of_property_read_u32(ts->client->dev.of_node,
+					   "novatek,tp-vendor", &tp_vendor);
+		if (ret)
+			return ret;
+		lockdown[0] = (u8)tp_vendor;
+		return 0;
+	}
 
 	do {
 		memset(lockdown, 0, NVT_LOCKDOWN_SIZE);
@@ -1653,8 +1677,12 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 				input_y = (uint32_t)(point_data[position + 3] << 8) + (uint32_t) (point_data[position + 4]);
 				if ((input_x < 0) || (input_y < 0))
 					continue;
-				if ((input_x > ts->abs_x_max * NVT_SUPER_RESOLUTION_10S - 1) || (input_y > ts->abs_y_max * NVT_SUPER_RESOLUTION_10S - 1))
+				if (ts->panel_coords_valid) {
+					if ((input_x > ts->abs_x_max - 1) || (input_y > ts->abs_y_max - 1))
+						continue;
+				} else if ((input_x > ts->abs_x_max * NVT_SUPER_RESOLUTION_10S - 1) || (input_y > ts->abs_y_max * NVT_SUPER_RESOLUTION_10S - 1)) {
 					continue;
+				}
 				input_w = (uint32_t)(point_data[position + 5]);
 				if (input_w == 0)
 					input_w = 1;
@@ -2774,8 +2802,10 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 	}
 	NVT_LOG("finish check chip\n");
 
-	ts->abs_x_max = TOUCH_DEFAULT_MAX_WIDTH;
-	ts->abs_y_max = TOUCH_DEFAULT_MAX_HEIGHT;
+	if (!ts->panel_coords_valid) {
+		ts->abs_x_max = TOUCH_DEFAULT_MAX_WIDTH;
+		ts->abs_y_max = TOUCH_DEFAULT_MAX_HEIGHT;
+	}
 	ts->input_dev = input_allocate_device();
 	if (ts->input_dev == NULL) {
 		NVT_ERR("allocate input device failed\n");
@@ -2799,7 +2829,10 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 
 #if TOUCH_MAX_FINGER_NUM > 1
 	/*input_set_abs_params(ts->input_dev, ABS_MT_TOUCH_MAJOR, 0, 255, 0, 0);*/
-	if (10 == ts->super_resolution_factor) {
+	if (ts->panel_coords_valid) {
+		input_set_abs_params(ts->input_dev, ABS_MT_POSITION_X, 0, ts->abs_x_max - 1, 0, 0);
+		input_set_abs_params(ts->input_dev, ABS_MT_POSITION_Y, 0, ts->abs_y_max - 1, 0, 0);
+	} else if (10 == ts->super_resolution_factor) {
         	input_set_abs_params(ts->input_dev, ABS_MT_POSITION_X, 0, ts->abs_x_max * NVT_SUPER_RESOLUTION_10S - 1, 0, 0);
         	input_set_abs_params(ts->input_dev, ABS_MT_POSITION_Y, 0, ts->abs_y_max * NVT_SUPER_RESOLUTION_10S - 1, 0, 0);
 	} else if (1 == ts->super_resolution_factor) {

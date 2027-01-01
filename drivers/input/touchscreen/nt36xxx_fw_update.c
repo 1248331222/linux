@@ -1081,12 +1081,12 @@ static int32_t nvt_download_firmware(void)
 		 * Keep TP_RESX low when send eng reset cmd
 		 */
 #if NVT_TOUCH_SUPPORT_HW_RST
-		gpio_set_value(ts->reset_gpio, 0);
+		gpiod_set_value(ts->reset_gpio, 0);
 		mdelay(1);
 #endif
 		nvt_eng_reset();
 #if NVT_TOUCH_SUPPORT_HW_RST
-		gpio_set_value(ts->reset_gpio, 1);
+		gpiod_set_value(ts->reset_gpio, 1);
 		mdelay(10);
 #endif
 		nvt_bootloader_reset();

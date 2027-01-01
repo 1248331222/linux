@@ -320,6 +320,12 @@ static irqreturn_t gauge_irq_thread(int irq, void *data)
 	bool handled = false;
 	int i, j, ret;
 
+	/* qqcandy: this is a SHARED irq, so the thread can run before this
+	 * driver has finished probing (other MT6375 children raise it too).
+	 * bail out instead of dereferencing a NULL regmap and panicking. */
+	if (!priv || !priv->regmap)
+		return IRQ_NONE;
+
 	ret = regmap_raw_read(priv->regmap, RG_BM_TOP_INT_STATUS0, status_buf, sizeof(status_buf));
 	if (ret) {
 		dev_err(priv->dev, "Error reading INT status\n");
@@ -3044,10 +3050,7 @@ static int bat_vol_get(struct mtk_gauge *gauge, struct mtk_gauge_sysfs_field_inf
 				  0x410, 0x411, 0x416, 0x417, 0x41E, 0x41F, 0x422,
 				  0x423, 0x45C, 0x46E, 0x46F, 0x470, 0x471 };
 
-	/*not use mt6375 gauge*/
-	*val = 0;
-	return 0;
-	if (IS_ERR(gauge->chan_bat_voltage)) {
+	if (IS_ERR_OR_NULL(gauge->chan_bat_voltage)) {
 		bm_err("[%s]gerrr error\n", __func__);
 		return -ENOTSUPP;
 	}

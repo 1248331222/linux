@@ -715,7 +715,14 @@ u64 cpu_logical_map(unsigned int cpu)
  * legacy xaga tree otherwise. The assembly wrapper keeps the selected DTB
  * in permanent read-only storage.
  */
-#if IS_ENABLED(CONFIG_XIAOMI_RUBENS)
+#if IS_ENABLED(CONFIG_OPLUS_QQCANDY)
+extern char _binary_arch_arm64_boot_dts_mediatek_mt6895_oplus_qqcandy_dtb_start[];
+extern char _binary_arch_arm64_boot_dts_mediatek_mt6895_oplus_qqcandy_dtb_end[];
+#define BOARD_DTB_LOG_TAG	"QQCANDY"
+#define BOARD_DTB_NAME		"mt6895-oplus-qqcandy.dtb"
+#define BOARD_DTB_START		_binary_arch_arm64_boot_dts_mediatek_mt6895_oplus_qqcandy_dtb_start
+#define BOARD_DTB_END		_binary_arch_arm64_boot_dts_mediatek_mt6895_oplus_qqcandy_dtb_end
+#elif IS_ENABLED(CONFIG_XIAOMI_RUBENS)
 extern char _binary_arch_arm64_boot_dts_mediatek_mt6895_xiaomi_rubens_dtb_start[];
 extern char _binary_arch_arm64_boot_dts_mediatek_mt6895_xiaomi_rubens_dtb_end[];
 #define BOARD_DTB_LOG_TAG	"RUBENS"
@@ -774,6 +781,60 @@ static void __init xaga_capture_lk_devinfo(void *lk_fdt)
 	xaga_devinfo_words = words;
 	pr_info("XAGA-DTB: captured LK /chosen/atag,devinfo (%u words)\n",
 		words);
+}
+
+/*
+ * qqcandy CCCI LKINFO stash: LK injects "ccci,modem_info_v2" into the
+ * mddriver node of the Android FDT it hands us, but the runtime device tree
+ * is OUR embedded DTB (no mddriver node). The stash keeps a verbatim copy of
+ * the property bytes so the ccci_probe/ccci_smem_dump modules can take the
+ * LK tag header from it; exporting is needed because the consumers are
+ * loadable modules.
+ */
+u8 xaga_ccci_lk_prop[64];
+int xaga_ccci_lk_prop_len;
+char xaga_ccci_lk_prop_name[32];
+EXPORT_SYMBOL_GPL(xaga_ccci_lk_prop);
+EXPORT_SYMBOL_GPL(xaga_ccci_lk_prop_len);
+EXPORT_SYMBOL_GPL(xaga_ccci_lk_prop_name);
+
+static void __init qqcandy_stash_ccci_lkinfo(const void *lk_fdt)
+{
+	int lk_mdd_off = -1;
+
+	if (!lk_fdt || fdt_check_header(lk_fdt))
+		return;
+
+	lk_mdd_off = fdt_path_offset(lk_fdt, "/soc/mddriver");
+	if (lk_mdd_off < 0)
+		lk_mdd_off = fdt_path_offset(lk_fdt, "/mddriver");
+	pr_info("CCCI-LKINFO: LK-FDT=%px size=%u mddriver_off=%d\n",
+		lk_fdt, fdt_totalsize(lk_fdt), lk_mdd_off);
+	if (lk_mdd_off >= 0) {
+		int plen = 0;
+		const void *prop = fdt_getprop(lk_fdt, lk_mdd_off,
+					       "ccci,modem_info_v2", &plen);
+		const char *pname = "ccci,modem_info_v2";
+
+		if (!prop) {
+			prop = fdt_getprop(lk_fdt, lk_mdd_off,
+					   "ccci,modem_info", &plen);
+			pname = "ccci,modem_info";
+		}
+		if (prop && plen > 0 && plen <= sizeof(xaga_ccci_lk_prop)) {
+			memcpy(xaga_ccci_lk_prop, prop, plen);
+			xaga_ccci_lk_prop_len = plen;
+			strscpy(xaga_ccci_lk_prop_name, pname,
+				sizeof(xaga_ccci_lk_prop_name));
+			pr_info("CCCI-LKINFO: stashed %s (%d bytes)\n",
+				pname, plen);
+		} else {
+			pr_info("CCCI-LKINFO: mddriver node has no usable modem_info prop\n");
+		}
+	}
+	if (xaga_ccci_lk_prop_len == 0)
+		pr_info("CCCI-LKINFO: nothing stashed (mddriver_off=%d)\n",
+			lk_mdd_off);
 }
 
 #define XAGA_HWID_SKU_LEN	32
@@ -941,6 +1002,57 @@ static void __init xaga_override_model(void)
 }
 
 /*
+ * qqcandy: our embedded board DTB carries the real model name, so only the
+ * LK /chosen/atag,devinfo blob captured before the FDT swap needs to be
+ * published back for the mtk-devinfo NVMEM provider and userspace.
+ */
+static void __init qqcandy_publish_devinfo(void)
+{
+	const void *old_fdt = initial_boot_params;
+	int old_size = fdt_totalsize(old_fdt);
+	int new_size = old_size + 4096;
+	void *new_fdt;
+	int chosen_off;
+	int err;
+
+	if (!xaga_devinfo_words)
+		return;
+
+	new_fdt = memblock_alloc(new_size, 8);
+	if (!new_fdt) {
+		pr_err("QQCANDY-DTB: failed to allocate dynamic FDT\n");
+		return;
+	}
+
+	err = fdt_open_into(old_fdt, new_fdt, new_size);
+	if (err) {
+		pr_err("QQCANDY-DTB: fdt_open_into failed: %d\n", err);
+		return;
+	}
+
+	chosen_off = fdt_path_offset(new_fdt, "/chosen");
+	if (chosen_off < 0)
+		chosen_off = fdt_add_subnode(new_fdt, 0, "chosen");
+	if (chosen_off < 0) {
+		pr_err("QQCANDY-DTB: no /chosen for atag,devinfo: %d\n",
+		       chosen_off);
+	} else {
+		err = fdt_setprop(new_fdt, chosen_off, "atag,devinfo",
+				  xaga_devinfo_blob,
+				  (1 + xaga_devinfo_words) * sizeof(u32));
+		if (err)
+			pr_err("QQCANDY-DTB: fdt_setprop(atag,devinfo) failed: %d\n",
+			       err);
+		else
+			pr_info("QQCANDY-DTB: published /chosen/atag,devinfo (%u words)\n",
+				xaga_devinfo_words);
+	}
+
+	initial_boot_params = new_fdt;
+	initial_boot_params_pa = __pa(new_fdt);
+}
+
+/*
  * LK configures ramoops entirely from its command line, pointing it at the
  * 0x48090000 window that stock preserves across a hard reset.  We re-read
  * our embedded FDT's bootargs below, which would drop those options, so
@@ -1012,7 +1124,8 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	 * to keep. */
 	pr_info("%s-LK-CMDLINE: %s\n", BOARD_DTB_LOG_TAG, boot_command_line);
 	if (!IS_ENABLED(CONFIG_XIAOMI_RUBENS)) {
-		xaga_capture_lk_ramoops(boot_command_line);
+		if (!IS_ENABLED(CONFIG_OPLUS_QQCANDY))
+			xaga_capture_lk_ramoops(boot_command_line);
 		xaga_parse_hwid(boot_command_line);
 	}
 
@@ -1030,6 +1143,8 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 		pr_info("%s-DTB: overriding LK FDT with embedded %s (%d bytes)\n",
 			BOARD_DTB_LOG_TAG, BOARD_DTB_NAME,
 			(int)(BOARD_DTB_END - BOARD_DTB_START));
+		if (IS_ENABLED(CONFIG_OPLUS_QQCANDY))
+			qqcandy_stash_ccci_lkinfo(initial_boot_params);
 		initial_boot_params = BOARD_DTB_START;
 		initial_boot_params_pa = __pa_symbol(BOARD_DTB_START);
 
@@ -1141,6 +1256,8 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	if (acpi_disabled) {
 #ifdef CONFIG_XIAOMI_RUBENS
 		rubens_publish_modem();
+#elif defined(CONFIG_OPLUS_QQCANDY)
+		qqcandy_publish_devinfo();
 #else
 		xaga_override_model();
 #endif

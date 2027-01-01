@@ -8626,6 +8626,29 @@ static int mtk_dsi_probe(struct platform_device *pdev)
 	int ret;
 
 	DDPINFO("%s+\n", __func__);
+
+	/*
+	 * qqcandy 7.4: defer DSI probe until the GCE mailbox is ready, so
+	 * component_add() does not trigger mtk_drm_bind before cmdq_probe
+	 * has registered the channels (ported from 6.18 fix60).
+	 */
+	{
+		struct device_node *gce_np =
+			of_find_compatible_node(NULL, NULL, "mediatek,mt6895-gce");
+		struct platform_device *gce_pdev =
+			gce_np ? of_find_device_by_node(gce_np) : NULL;
+
+		if (gce_np)
+			of_node_put(gce_np);
+		if (!gce_pdev || !gce_pdev->dev.driver) {
+			dev_info(dev, "XAGA-GATE: gce not probed yet, deferring dsi probe\n");
+			if (gce_pdev)
+				put_device(&gce_pdev->dev);
+			return -EPROBE_DEFER;
+		}
+		put_device(&gce_pdev->dev);
+	}
+
 	dsi = devm_kzalloc(dev, sizeof(*dsi), GFP_KERNEL);
 	if (!dsi)
 		return -ENOMEM;

@@ -907,6 +907,11 @@ static inline int mt6375_chg_field_get(struct mt6375_chg_data *ddata,
 	int ret;
 	u32 regval;
 
+	/* qqcandy: the charger IRQ can fire while the driver is still
+	 * probing.  Refuse to touch a field that has not been allocated
+	 * yet instead of dereferencing NULL and killing the kernel. */
+	if (fd >= F_MAX || !ddata->rmap_fields[fd])
+		return -EAGAIN;
 	ret = regmap_field_read(ddata->rmap_fields[fd], &regval);
 	if (ret < 0)
 		return ret;
@@ -921,6 +926,9 @@ static inline int mt6375_chg_field_set(struct mt6375_chg_data *ddata,
 {
 	mt_dbg(ddata->dev, "%s, val=%d\n", mt6375_chg_fields[fd].name,
 	       val);
+	/* qqcandy: see mt6375_chg_field_get() */
+	if (fd >= F_MAX || !ddata->rmap_fields[fd])
+		return -EAGAIN;
 	val = mt6375_chg_val_toreg(mt6375_chg_fields[fd].range, val);
 	return regmap_field_write(ddata->rmap_fields[fd], val);
 }
@@ -1047,14 +1055,21 @@ static void mt6375_chg_attach_pre_process(struct mt6375_chg_data *ddata,
 		return;
 	}
 	atomic_set(&ddata->attach, attach);
-   if (!queue_work(ddata->wq, &ddata->bc12_work)) {
+	if (attach) {
+		/* Start charging right away instead of waiting for BC1.2. */
+		mt6375_chg_enable_charging(ddata, true);
+		mt6375_chg_field_set(ddata, F_VBUS_OV, 14500);
+		mt6375_chg_field_set(ddata, F_IAICR, 3000);
+		mt6375_chg_field_set(ddata, F_CC, 3150);
+		mt6375_chg_field_set(ddata, F_VMIVR, 4400);
+	}
+	if (!queue_work(ddata->wq, &ddata->bc12_work)) {
 		dev_notice(ddata->dev, "%s bc12 work already queued\n", __func__);
 		flush_workqueue(ddata->wq);
 		if (queue_work(ddata->wq, &ddata->bc12_work)) {
-		       dev_notice(ddata->dev, "%s workqueue is flush and new bc12 work queued\n", __func__);
+			dev_notice(ddata->dev, "%s workqueue is flush and new bc12 work queued\n", __func__);
 		}
-    }
-
+	}
 }
 
 static void mt6375_chg_pwr_rdy_process(struct mt6375_chg_data *ddata)
@@ -1080,30 +1095,42 @@ static void mt6375_chg_pwr_rdy_process(struct mt6375_chg_data *ddata)
 
 static void mt6375_chg_vbus_check_work(struct work_struct *work)
 {
-struct mt6375_chg_data *ddata = container_of(work, struct mt6375_chg_data,
-    vbus_check_work.work);
-u32 vbus = 0;
-bool online;
+	struct mt6375_chg_data *ddata = container_of(work,
+		struct mt6375_chg_data, vbus_check_work.work);
+	static int offline_cnt;
+	u32 vbus = 0;
+	bool online;
 
-if (ddata->tcpm_managed)
-	return;
+	if (ddata->tcpm_managed)
+		return;
 
-if (mt6375_get_vbus(ddata->chgdev, &vbus) == 0)
-online = vbus > 3600000;
-else
-online = false;
+	if (mt6375_get_vbus(ddata->chgdev, &vbus) == 0)
+		online = vbus > 3600000;
+	else
+		online = false;
 
-dev_info(ddata->dev, "vbus_check: vbus=%u attach=%d\n", vbus,
- atomic_read(&ddata->attach));
+	mt_dbg(ddata->dev, "vbus_check: vbus=%u attach=%d\n", vbus,
+		atomic_read(&ddata->attach));
 
-if (online && !atomic_read(&ddata->attach))
-mt6375_chg_attach_pre_process(ddata, ATTACH_TRIG_PWR_RDY, true);
-else if (!online && atomic_read(&ddata->attach))
-mt6375_chg_attach_pre_process(ddata, ATTACH_TRIG_PWR_RDY, false);
+	if (online) {
+		offline_cnt = 0;
+		if (!atomic_read(&ddata->attach))
+			mt6375_chg_attach_pre_process(ddata,
+					ATTACH_TRIG_PWR_RDY, true);
+	} else if (atomic_read(&ddata->attach)) {
+		/* A single zero ADC sample happens occasionally; debounce. */
+		if (++offline_cnt >= 2) {
+			offline_cnt = 0;
+			mt6375_chg_attach_pre_process(ddata,
+					ATTACH_TRIG_PWR_RDY, false);
+		}
+	} else {
+		offline_cnt = 0;
+	}
 
-if (ddata->wq)
-queue_delayed_work(ddata->wq, &ddata->vbus_check_work,
-   msecs_to_jiffies(2000));
+	if (ddata->wq)
+		queue_delayed_work(ddata->wq, &ddata->vbus_check_work,
+				   msecs_to_jiffies(1000));
 }
 
 static int mt6375_chg_set_usbsw(struct mt6375_chg_data *ddata,
@@ -2899,6 +2926,12 @@ static int mt6375_chg_get_iio_adc(struct mt6375_chg_data *ddata)
 	mt_dbg(ddata->dev, "%s\n", __func__);
 	ddata->iio_adcs = devm_iio_channel_get_all(ddata->dev);
 	if (IS_ERR(ddata->iio_adcs)) {
+		/* The sibling mt6375-adc IIO provider probes after us.  Without
+		 * its channels none of the ADC reads (VBUS/IBAT/DP/DM) work, so
+		 * charging and Type-C attach never happen: defer until it is
+		 * ready instead of carrying on with a NULL channel array. */
+		if (PTR_ERR(ddata->iio_adcs) == -EPROBE_DEFER)
+			return -EPROBE_DEFER;
 		/* XAGA: no mt6375-adc iio driver; the charger reads its own ADC
 		 * via regmap, so a missing iio provider is not fatal. */
 		dev_info(ddata->dev, "no iio adc channels (%ld); continuing\n",

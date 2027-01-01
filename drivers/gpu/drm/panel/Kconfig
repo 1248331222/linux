@@ -1508,3 +1508,14 @@ config DRM_PANEL_L11A_38_0A_0A_DSC_CMD
 	help
 	  Say Y here to enable the Xiaomi rubens L11A 38 0A 0A
 	  1440x3200 AMOLED DSC command-mode panel.
+
+config DRM_PANEL_OPLUS21143_TIANMA_NT36672C_VDO
+	tristate "OPLUS21143 Tianma NT36672C VDO DSI panel"
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	default y if DRM_MEDIATEK_V2
+	help
+	  Say Y here if you want to enable support for the Tianma NT36672C
+	  VDO-mode TDDI LCD panel found on the OPPO K10 / OnePlus Ace Racing
+	  Edition (oplus project 21143 / qqcandy, MT6895).

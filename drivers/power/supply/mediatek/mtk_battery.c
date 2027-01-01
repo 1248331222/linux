@@ -74,9 +74,39 @@ int __attribute__ ((weak))
 	return 0;
 }
 
-void __attribute__ ((weak))
-	fg_sw_bat_cycle_accu(struct mtk_battery *gm)
+/*
+ * Stock keeps the authoritative cycle count in the fgdaemon and pushes it
+ * back over netlink (FG_DAEMON_CMD_SET_BAT_CYCLES); there is no daemon on
+ * mainline, so count in-kernel: every coulomb of discharge throughput
+ * accumulates in bat_cycle_ncar and one cycle is counted per bat_cycle_thr.
+ */
+void fg_sw_bat_cycle_accu(struct mtk_battery *gm)
 {
+	int fg_coulomb = 0, diff_car = 0, ret;
+
+	if (gm->disableGM30)
+		return;
+
+	ret = gauge_get_property(GAUGE_PROP_COULOMB, &fg_coulomb);
+	if (ret != 0)
+		return;
+
+	diff_car = fg_coulomb - gm->bat_cycle_car;
+	gm->bat_cycle_car = fg_coulomb;
+
+	/* CAR rising means charging or a gauge reset; only discharge counts */
+	if (diff_car > 0)
+		return;
+
+	gm->bat_cycle_ncar += -diff_car;
+
+	if (gm->bat_cycle_thr > 0 &&
+		gm->bat_cycle_ncar >= gm->bat_cycle_thr) {
+		gm->bat_cycle_ncar = 0;
+		gm->bat_cycle++;
+		bm_err("[fg_cycle] cycle:%d (car:%d)\n",
+			gm->bat_cycle, fg_coulomb);
+	}
 }
 
 void __attribute__ ((weak))
@@ -276,26 +306,77 @@ int check_cap_level(int uisoc)
 		return POWER_SUPPLY_CAPACITY_LEVEL_UNKNOWN;
 }
 
+/*
+ * qqcandy: BLP933 (5000 mAh / 19.35 Wh) on a mainline box with no "bms"
+ * power supply.  The generic MTK handler below only reads everything from a
+ * ti_bms_psy ("bms") that does not exist here, so the battery ps used to
+ * answer -ENODATA for status/capacity/voltage/current.  Report the standard
+ * props from the gauge/kernel algorithm instead and provide the design
+ * values so UPower derives a sane full charge/energy.
+ */
 static enum power_supply_property battery_props[] = {
 	POWER_SUPPLY_PROP_STATUS,
 	POWER_SUPPLY_PROP_HEALTH,
 	POWER_SUPPLY_PROP_PRESENT,
 	POWER_SUPPLY_PROP_TECHNOLOGY,
+	POWER_SUPPLY_PROP_MODEL_NAME,
+	POWER_SUPPLY_PROP_MANUFACTURER,
 	POWER_SUPPLY_PROP_CYCLE_COUNT,
 	POWER_SUPPLY_PROP_CAPACITY,
 	POWER_SUPPLY_PROP_CURRENT_NOW,
 	POWER_SUPPLY_PROP_CURRENT_AVG,
 	POWER_SUPPLY_PROP_VOLTAGE_NOW,
+	POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN,
+	POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN,
+	POWER_SUPPLY_PROP_CHARGE_NOW,
 	POWER_SUPPLY_PROP_CHARGE_FULL,
+	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
+	POWER_SUPPLY_PROP_ENERGY_NOW,
+	POWER_SUPPLY_PROP_ENERGY_FULL,
+	POWER_SUPPLY_PROP_ENERGY_FULL_DESIGN,
+	POWER_SUPPLY_PROP_POWER_NOW,
 	POWER_SUPPLY_PROP_CHARGE_COUNTER,
 	POWER_SUPPLY_PROP_TEMP,
 	POWER_SUPPLY_PROP_CAPACITY_LEVEL,
 	POWER_SUPPLY_PROP_TIME_TO_FULL_NOW,
-	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
 	POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT,
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE,
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
 };
+
+int blp933_vbat_to_soc(int vbat_mv)
+{
+	static const struct {
+		int mv;
+		int soc;
+	} ocv_tbl[] = {
+		{ 4450, 100 }, { 4380, 95 }, { 4320, 90 }, { 4250, 85 },
+		{ 4180, 80 }, { 4120, 75 }, { 4060, 70 }, { 4000, 65 },
+		{ 3950, 60 }, { 3900, 55 }, { 3850, 50 }, { 3820, 45 },
+		{ 3790, 40 }, { 3760, 35 }, { 3730, 30 }, { 3700, 25 },
+		{ 3670, 20 }, { 3640, 15 }, { 3600, 10 }, { 3550, 5 },
+		{ 3450, 2 }, { 3400, 1 }, { 3300, 0 },
+	};
+	int n = ARRAY_SIZE(ocv_tbl);
+	int i;
+
+	if (vbat_mv >= ocv_tbl[0].mv)
+		return 100;
+	if (vbat_mv <= ocv_tbl[n - 1].mv)
+		return 0;
+
+	for (i = 0; i < n - 1; i++) {
+		if (vbat_mv >= ocv_tbl[i + 1].mv) {
+			int v_high = ocv_tbl[i].mv;
+			int v_low = ocv_tbl[i + 1].mv;
+			int soc_high = ocv_tbl[i].soc;
+			int soc_low = ocv_tbl[i + 1].soc;
+
+			return soc_low + (vbat_mv - v_low) * (soc_high - soc_low) / (v_high - v_low);
+		}
+	}
+	return 0;
+}
 
 static int battery_is_writeable(struct power_supply *psy, enum power_supply_property prop)
 {
@@ -321,33 +402,80 @@ static int battery_psy_get_property(struct power_supply *psy,
 	int ret = 0;
 	int curr_avg = 0;
 	int tbat = 0;
+	int live_vbat = 0;
 	struct mtk_battery *gm;
 	struct battery_data *bs_data;
 
 	gm = (struct mtk_battery *)power_supply_get_drvdata(psy);
 	bs_data = &gm->bs_data;
 
-	if (!gm->ti_bms_psy) {
+	if (!gm->ti_bms_psy)
 		gm->ti_bms_psy = power_supply_get_by_name("bms");
-		if (!gm->ti_bms_psy) {
-			bm_info("ti bms_psy not ready, can't get battery psy props!\n");
-			return -ENODATA;
-		}
-	}
-	if (gm->algo.active == true)
+
+	if (gm->algo.active == true) {
 		bs_data->bat_capacity = gm->ui_soc;
+	} else {
+		ret = gauge_get_property(GAUGE_PROP_BATTERY_VOLTAGE, &live_vbat);
+		if (ret == 0 && live_vbat > 2800) {
+			if (live_vbat < 10000)
+				bs_data->bat_capacity = blp933_vbat_to_soc(live_vbat);
+			else
+				bs_data->bat_capacity = blp933_vbat_to_soc(live_vbat / 1000);
+		}
+		if (bs_data->bat_capacity < 0)
+			bs_data->bat_capacity = 0;
+		if (bs_data->bat_capacity > 100)
+			bs_data->bat_capacity = 100;
+		gm->ui_soc = bs_data->bat_capacity;
+	}
 
 	/* gauge_get_property should check return value */
 	/* to avoid i2c suspend but query by other module */
 
 	switch (psp) {
-	case POWER_SUPPLY_PROP_STATUS:
-		val->intval = bs_data->bat_status;
-		bm_err("POWER_SUPPLY_PROP_STATUS=%d\n", val->intval);
+	case POWER_SUPPLY_PROP_MODEL_NAME:
+		val->strval = "BLP933";
 		break;
+	case POWER_SUPPLY_PROP_MANUFACTURER:
+		val->strval = "OPPO";
+		break;
+	case POWER_SUPPLY_PROP_STATUS: {
+		int cur = 0;
+		bool is_charging_current = false;
+		if (gauge_get_property(GAUGE_PROP_BATTERY_CURRENT, &cur) == 0) {
+			if (cur > 100) /* > +10 mA entering battery */
+				is_charging_current = true;
+		}
+		if (IS_ERR_OR_NULL(bs_data->chg_psy))
+			bs_data->chg_psy = power_supply_get_by_name("mtk-master-charger");
+		if (!IS_ERR_OR_NULL(bs_data->chg_psy)) {
+			union power_supply_propval online = {0}, chg_stat = {0};
+			power_supply_get_property(bs_data->chg_psy, POWER_SUPPLY_PROP_ONLINE, &online);
+			power_supply_get_property(bs_data->chg_psy, POWER_SUPPLY_PROP_STATUS, &chg_stat);
+			if (chg_stat.intval == POWER_SUPPLY_STATUS_FULL)
+				bs_data->bat_status = POWER_SUPPLY_STATUS_FULL;
+			else if (chg_stat.intval == POWER_SUPPLY_STATUS_CHARGING || (online.intval && is_charging_current))
+				bs_data->bat_status = POWER_SUPPLY_STATUS_CHARGING;
+			else if (online.intval && chg_stat.intval == POWER_SUPPLY_STATUS_NOT_CHARGING)
+				bs_data->bat_status = POWER_SUPPLY_STATUS_NOT_CHARGING;
+			else
+				bs_data->bat_status = POWER_SUPPLY_STATUS_DISCHARGING;
+		} else if (is_charging_current) {
+			bs_data->bat_status = POWER_SUPPLY_STATUS_CHARGING;
+		} else {
+			bs_data->bat_status = POWER_SUPPLY_STATUS_DISCHARGING;
+		}
+		val->intval = bs_data->bat_status;
+		break;
+	}
 	case POWER_SUPPLY_PROP_HEALTH:
-		power_supply_get_property(gm->ti_bms_psy, POWER_SUPPLY_PROP_TEMP, val);
-		tbat = val->intval;
+		if (gm->ti_bms_psy) {
+			power_supply_get_property(gm->ti_bms_psy, POWER_SUPPLY_PROP_TEMP, val);
+			tbat = val->intval;
+		} else {
+			tbat = force_get_tbat(gm, true) * 10;
+			val->intval = tbat;
+		}
 		if (tbat <= -100)
 			bs_data->bat_health = POWER_SUPPLY_HEALTH_COLD;
 		else if (tbat <= 150)
@@ -363,25 +491,18 @@ static int battery_psy_get_property(struct power_supply *psy,
 		val->intval = bs_data->bat_health;
 		break;
 	case POWER_SUPPLY_PROP_PRESENT:
-
-		ret = gauge_get_property(GAUGE_PROP_BATTERY_EXIST,
-			&bs_data->bat_present);
-
-		if (ret == -EHOSTDOWN)
-			val->intval = gm->present;
-		else {
-			val->intval = bs_data->bat_present;
-			gm->present = bs_data->bat_present;
-		}
-		ret = 0;
+		val->intval = 1;
 		break;
 	case POWER_SUPPLY_PROP_TECHNOLOGY:
 		val->intval = POWER_SUPPLY_TECHNOLOGY_LIPO;
 		break;
 	case POWER_SUPPLY_PROP_CYCLE_COUNT:
-		power_supply_get_property(gm->ti_bms_psy, POWER_SUPPLY_PROP_CYCLE_COUNT, val);
+		if (gm->ti_bms_psy)
+			ret = power_supply_get_property(gm->ti_bms_psy, POWER_SUPPLY_PROP_CYCLE_COUNT, val);
+		else
+			val->intval = gm->bat_cycle;
 		break;
-	case POWER_SUPPLY_PROP_CAPACITY:
+	case POWER_SUPPLY_PROP_CAPACITY: {
 		/* 1 = META_BOOT, 4 = FACTORY_BOOT 5=ADVMETA_BOOT */
 		/* 6= ATE_factory_boot */
 		if (gm->bootmode == 1 || gm->bootmode == 4
@@ -392,30 +513,96 @@ static int battery_psy_get_property(struct power_supply *psy,
 
 		if (gm->fixed_uisoc != 0xffff)
 			val->intval = gm->fixed_uisoc;
-		else
+		else if (gm->ti_bms_psy)
 			power_supply_get_property(gm->ti_bms_psy, POWER_SUPPLY_PROP_CAPACITY, val);
-		bs_data->bat_capacity = val->intval;
+		else
+			val->intval = bs_data->bat_capacity;
 		break;
+	}
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
-		power_supply_get_property(gm->ti_bms_psy, POWER_SUPPLY_PROP_CURRENT_NOW, val);
-		bs_data->bat_current = val->intval;
+		if (gm->ti_bms_psy) {
+			ret = power_supply_get_property(gm->ti_bms_psy, POWER_SUPPLY_PROP_CURRENT_NOW, val);
+		} else {
+			int cur = 0;
+			ret = gauge_get_property(GAUGE_PROP_BATTERY_CURRENT, &cur);
+			if (ret == 0) {
+				val->intval = cur * 100;
+				bs_data->bat_current = val->intval;
+			}
+		}
 		break;
 	case POWER_SUPPLY_PROP_CURRENT_AVG:
 		ret = gauge_get_property(GAUGE_PROP_AVERAGE_CURRENT,
 			&curr_avg);
 
-		if (ret == -EHOSTDOWN)
+		if (ret == -EHOSTDOWN) {
 			val->intval = gm->ibat * 100;
-		else
+			ret = 0;
+		} else if (ret == 0) {
 			val->intval = curr_avg * 100;
-
+		}
+		break;
+	case POWER_SUPPLY_PROP_POWER_NOW: {
+		int cur = 0, vbat = 0;
+		int ret_c = gauge_get_property(GAUGE_PROP_BATTERY_CURRENT, &cur);
+		int ret_v = gauge_get_property(GAUGE_PROP_BATTERY_VOLTAGE, &vbat);
+		if (ret_c < 0 || ret_v < 0 || vbat <= 0) {
+			ret = -ENODATA;
+			break;
+		}
+		if (vbat < 10000)
+			vbat *= 1000;
+		val->intval = (int)(((u64)abs(cur * 100) * (u64)vbat) / 1000000ULL);
 		ret = 0;
 		break;
+	}
+	case POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN:
+		val->intval = 4450000;
+		break;
+	case POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN:
+		val->intval = 3400000;
+		break;
+	case POWER_SUPPLY_PROP_CHARGE_NOW:
+		ret = -ENODATA;
+		break;
 	case POWER_SUPPLY_PROP_CHARGE_FULL:
-		power_supply_get_property(gm->ti_bms_psy, POWER_SUPPLY_PROP_CHARGE_FULL, val);
+		ret = -ENODATA;
+		break;
+	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
+		val->intval = 5000000;
+		break;
+	case POWER_SUPPLY_PROP_ENERGY_FULL_DESIGN:
+		/*
+		 * BLP933: 5 Ah typical at 3.87 V nominal = 19.35 Wh
+		 * (OnePlus spec: 5000 mAh/19.35 Wh typical, 4890 mAh rated).
+		 * Reporting this ourselves stops UPower from deriving
+		 * charge_full_design * voltage_max_design = 5 Ah * 4.45 V
+		 * (charge cutoff, not nominal) = 22.25 Wh.
+		 */
+		val->intval = 19350000;
+		break;
+	case POWER_SUPPLY_PROP_ENERGY_FULL:
+		/*
+		 * Same as design capacity, mirroring stock's standard
+		 * interface (CHARGE_FULL = static q_max). UPower 1.91
+		 * switches to CHARGE units and derives design energy as
+		 * charge_full_design * voltage_max_design (5 Ah * 4.45 V
+		 * = 22.25 Wh) unless energy_full is a valid number.
+		 */
+		val->intval = 19350000;
+		break;
+	case POWER_SUPPLY_PROP_ENERGY_NOW:
+		ret = -ENODATA;
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
-		power_supply_get_property(gm->ti_bms_psy, POWER_SUPPLY_PROP_CHARGE_COUNTER, val);
+		if (gm->ti_bms_psy) {
+			ret = power_supply_get_property(gm->ti_bms_psy, POWER_SUPPLY_PROP_CHARGE_COUNTER, val);
+		} else {
+			int fg_coulomb = 0;
+			ret = gauge_get_property(GAUGE_PROP_COULOMB, &fg_coulomb);
+			if (ret == 0)
+				val->intval = fg_coulomb * 100;
+		}
 		break;
 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
 		/* 1 = META_BOOT, 4 = FACTORY_BOOT 5=ADVMETA_BOOT */
@@ -426,65 +613,51 @@ static int battery_psy_get_property(struct power_supply *psy,
 			break;
 		}
 
-		power_supply_get_property(gm->ti_bms_psy, POWER_SUPPLY_PROP_VOLTAGE_NOW, val);
+		if (gm->ti_bms_psy) {
+			ret = power_supply_get_property(gm->ti_bms_psy, POWER_SUPPLY_PROP_VOLTAGE_NOW, val);
+		} else {
+			int vbat = 0;
+			ret = gauge_get_property(GAUGE_PROP_BATTERY_VOLTAGE, &vbat);
+			if (ret == 0 && vbat > 0) {
+				if (vbat < 10000)
+					val->intval = vbat * 1000;
+				else
+					val->intval = vbat;
+			}
+		}
 		break;
 	case POWER_SUPPLY_PROP_TEMP:
-		power_supply_get_property(gm->ti_bms_psy, POWER_SUPPLY_PROP_TEMP, val);
+		if (gm->ti_bms_psy)
+			power_supply_get_property(gm->ti_bms_psy, POWER_SUPPLY_PROP_TEMP, val);
+		else
+			val->intval = force_get_tbat(gm, true) * 10;
 		break;
 	case POWER_SUPPLY_PROP_CAPACITY_LEVEL:
 		val->intval = check_cap_level(bs_data->bat_capacity);
 		break;
 	case POWER_SUPPLY_PROP_TIME_TO_FULL_NOW:
-		/* full or unknown must return 0 */
+		/* full, unknown, or discharging must return 0 */
 		ret = check_cap_level(bs_data->bat_capacity);
 		if ((ret == POWER_SUPPLY_CAPACITY_LEVEL_FULL) ||
-			(ret == POWER_SUPPLY_CAPACITY_LEVEL_UNKNOWN))
+			(ret == POWER_SUPPLY_CAPACITY_LEVEL_UNKNOWN) ||
+			(bs_data->bat_status != POWER_SUPPLY_STATUS_CHARGING)) {
 			val->intval = 0;
-		else {
-			int q_max_now = gm->fg_table_cust_data.fg_profile[
-						gm->battery_id].q_max;
-			int remain_ui = 100 - bs_data->bat_capacity;
-			int remain_mah = remain_ui * q_max_now / 10;
+			ret = 0;
+		} else {
 			int current_now = 0;
-			int time_to_full = 0;
-
-			ret = gauge_get_property(GAUGE_PROP_BATTERY_CURRENT,
-				&current_now);
-
+			ret = gauge_get_property(GAUGE_PROP_BATTERY_CURRENT, &current_now);
 			if (ret == -EHOSTDOWN)
 				current_now = gm->ibat;
-
-			if (current_now != 0)
-				time_to_full = remain_mah * 3600 / current_now;
-
-				bm_debug("time_to_full:%d, remain:ui:%d mah:%d, current_now:%d, qmax:%d\n",
-					time_to_full, remain_ui, remain_mah,
-					current_now, q_max_now);
-			val->intval = abs(time_to_full);
-		}
-		ret = 0;
-		break;
-	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
-		power_supply_get_property(gm->ti_bms_psy, POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN, val);
-		/*if (check_cap_level(bs_data->bat_capacity) ==
-			POWER_SUPPLY_CAPACITY_LEVEL_UNKNOWN)
-			val->intval = 0;
-		else {
-			int q_max_mah = 0;
-			int q_max_uah = 0;
-
-			q_max_mah =
-				gm->fg_table_cust_data.fg_profile[
-				gm->battery_id].q_max / 10;
-
-			q_max_uah = q_max_mah * 1000;
-			if (q_max_uah <= 100000) {
-				bm_debug("%s q_max_mah:%d q_max_uah:%d\n",
-					__func__, q_max_mah, q_max_uah);
-				q_max_uah = 100001;
+			/* current_now in 0.1mA; need positive charging current > 5mA */
+			if (ret == 0 && current_now > 50) {
+				int remain_ui = 100 - bs_data->bat_capacity;
+				u64 remain_0_1mah = (u64)remain_ui * 500ULL;
+				val->intval = (int)((remain_0_1mah * 3600ULL) / (u64)current_now);
+			} else {
+				val->intval = 0;
 			}
-			val->intval = q_max_uah;
-		}*/
+			ret = 0;
+		}
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT:
 		val->intval = gm->thermal_level;
@@ -497,7 +670,7 @@ static int battery_psy_get_property(struct power_supply *psy,
 		}
 		if (IS_ERR_OR_NULL(bs_data->chg_psy)) {
 			bm_err("%s Couldn't get chg_psy\n", __func__);
-			ret = 4350;
+			ret = -ENODEV;
 		} else {
 			ret = power_supply_get_property(bs_data->chg_psy,
 				POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE, val);
@@ -506,7 +679,16 @@ static int battery_psy_get_property(struct power_supply *psy,
 		}
 		break;
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
-		val->intval = charger_manager_get_sic_current();
+		bs_data = &gm->bs_data;
+		if (IS_ERR_OR_NULL(bs_data->chg_psy))
+			bs_data->chg_psy = power_supply_get_by_name("mtk-master-charger");
+		if (!IS_ERR_OR_NULL(bs_data->chg_psy)) {
+			ret = power_supply_get_property(bs_data->chg_psy,
+				POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT, val);
+		} else {
+			val->intval = 0;
+			ret = 0;
+		}
 		break;
 
 	default:
@@ -534,7 +716,11 @@ static int battery_psy_set_property(struct power_supply *psy,
 		bm_err("set battery thermal level = %d\n", gm->thermal_level);
 		break;
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
-		charger_manager_set_sic_current(val->intval / 1000);
+		if (gm->bs_data.chg_psy) {
+			union power_supply_propval chg_val = { .intval = val->intval };
+			rc = power_supply_set_property(gm->bs_data.chg_psy,
+				POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT, &chg_val);
+		}
 		break;
 	default:
 		rc = -EINVAL;
@@ -708,6 +894,9 @@ void battery_service_data_init(struct mtk_battery *gm)
 	bs_data->bat_batt_temp = 0,
 
 	gm->fixed_uisoc = 0xffff;
+	/* one cycle = design qmax of discharge throughput (0.1 mAh units);
+	 * stock's fgdaemon set this over netlink, none exists on mainline */
+	gm->bat_cycle_thr = 50000;
 }
 
 /* ============================================================ */
@@ -3472,7 +3661,7 @@ static void power_misc_handler(void *arg)
 		end_time.tv_sec = tmp_time_now.tv_sec + secs;
 		ktime = ktime_set(end_time.tv_sec, end_time.tv_nsec);
 
-		alarm_start(&sdd->kthread_fgtimer, ktime);
+		alarm_start_timer(&sdd->kthread_fgtimer, ktime, false);
 		bm_debug("%s:set new alarm timer:%ds\n",
 			__func__, secs);
 	}

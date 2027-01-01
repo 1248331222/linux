@@ -4558,6 +4558,31 @@ static int mtk_drm_kms_init(struct drm_device *drm)
 
 	DDPINFO("%s+\n", __func__);
 
+	/*
+	 * qqcandy 7.4: GCE readiness gate (ported from 6.18 fix60). We run
+	 * with fw_devlink=off, so nothing orders the DRM master after the
+	 * GCE mailbox controller. Without this gate the bind races ahead of
+	 * cmdq_probe, cmdq_mbox_create() returns -EPROBE_DEFER and the
+	 * CRTC crashes dereferencing the error pointer.
+	 */
+	{
+		struct device_node *gce_np =
+			of_find_compatible_node(NULL, NULL, "mediatek,mt6895-gce");
+		struct platform_device *gce_pdev =
+			gce_np ? of_find_device_by_node(gce_np) : NULL;
+
+		if (gce_np)
+			of_node_put(gce_np);
+		if (!gce_pdev || !gce_pdev->dev.driver) {
+			dev_err_ratelimited(drm->dev,
+				"XAGA-GATE: gce not probed yet, deferring\n");
+			if (gce_pdev)
+				put_device(&gce_pdev->dev);
+			return -EPROBE_DEFER;
+		}
+		put_device(&gce_pdev->dev);
+	}
+
 	pdev = of_find_device_by_node(private->mutex_node);
 	if (!pdev) {
 		dev_err(drm->dev, "Waiting for disp-mutex device %s\n",

@@ -879,6 +879,43 @@ static int mt6363_of_parse_cb(struct device_node *np,
 	return 0;
 }
 
+/*
+ * qqcandy: mirror the lookup the regulator core does in
+ * regulator_of_get_init_node(), but report the node's status.  The core
+ * silently skips unavailable nodes and then registers the regulator
+ * from an empty config, which is not what a disabled rail means.
+ */
+static bool qqcandy_rail_node_available(struct device *parent,
+					const char *regulators_node,
+					const char *match)
+{
+	struct device_node *search, *child;
+	bool found = false;
+
+	if (!parent || !parent->of_node || !match || !regulators_node)
+		return true;
+
+	search = of_get_child_by_name(parent->of_node, regulators_node);
+	if (!search)
+		return true;
+
+	for_each_child_of_node(search, child) {
+		const char *name = of_get_property(child,
+						   "regulator-compatible",
+						   NULL);
+
+		if (!name)
+			name = child->name;
+		if (!strcmp(match, name)) {
+			found = of_device_is_available(child);
+			break;
+		}
+	}
+
+	of_node_put(search);
+	return found;
+}
+
 static int mt6363_regulator_probe(struct platform_device *pdev)
 {
 	struct regulator_config config = {};
@@ -892,6 +929,21 @@ static int mt6363_regulator_probe(struct platform_device *pdev)
 		info = &mt6363_regulators[i];
 		info->irq = platform_get_irq_byname_optional(pdev, info->desc.name);
 		config.driver_data = info;
+
+		/*
+		 * qqcandy: a rail whose DT node is status = "disabled" must
+		 * not be registered.  The regulator core skips unavailable
+		 * nodes when it looks for a config and then registers the
+		 * regulator from an empty config instead, so "disabled" in
+		 * the DT alone did nothing here.
+		 */
+		if (!qqcandy_rail_node_available(pdev->dev.parent,
+						 info->desc.regulators_node,
+						 info->desc.of_match)) {
+			dev_info(&pdev->dev, "qqcandy skip %s (disabled)\n",
+				 info->desc.name);
+			continue;
+		}
 
 		rdev = devm_regulator_register(&pdev->dev, &info->desc, &config);
 		if (IS_ERR(rdev)) {
