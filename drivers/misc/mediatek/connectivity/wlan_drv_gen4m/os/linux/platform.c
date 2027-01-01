@@ -81,6 +81,7 @@
 #include <linux/uaccess.h>
 #include "precomp.h"
 #include "gl_os.h"
+#include "gl_p2p_os.h"
 
 #if CFG_ENABLE_EARLY_SUSPEND
 #include <linux/earlysuspend.h>
@@ -175,6 +176,20 @@ static int netdev_event(struct notifier_block *nb,
 		/* DBGLOG(REQ, INFO, ("netdev_event: xxx\n")); */
 		return NOTIFY_DONE;
 	}
+
+	/*
+	 * This is a global inetaddr notifier.  Other network namespaces (e.g.
+	 * the droidloom Android cell) can contain an unrelated interface also
+	 * named "wlan0"; its netdev_priv is not our NETDEV_PRIVATE_GLUE_INFO.
+	 * Never dereference netdev_priv() before verifying that the net_device
+	 * is one of ours.
+	 */
+	if (prDev->netdev_ops != wlanGetNdevOps()
+#if CFG_ENABLE_WIFI_DIRECT
+	    && prDev->netdev_ops != &p2p_netdev_ops
+#endif
+	)
+		return NOTIFY_DONE;
 #if 0				/* CFG_SUPPORT_PASSPOINT */
 	{
 		/* printk(KERN_INFO
