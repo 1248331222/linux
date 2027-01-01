@@ -539,8 +539,6 @@ static void pre_gauge_update(struct mtk_gauge *gauge)
 	unsigned int reg_val = 0;
 	int ret = 0;
 
-	/*not use mt6375 gauge*/
-	return;
 	if (gauge->gm->disableGM30) {
 		return;
 	}
