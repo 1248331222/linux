@@ -521,6 +521,16 @@
 	};
 };
 
+&mt6368codec {
+	mediatek,dmic-mode = <0>;
+	mediatek,mic-type = <3 3 3>;
+	mt6368_vaud18-supply = <&mt6368_vaud18>;
+};
+
+&accdet {
+	headset-three-key-threshold = <0 0x52 0xaa 0x132>;
+};
+
 /*
  * v373: modem-visible EINT contract, copied verbatim from the stock
  * qqcandy runtime FDT (stock-fdt.dts:5072-5097).  The vendor kernel DTS

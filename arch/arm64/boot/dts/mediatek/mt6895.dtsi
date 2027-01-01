@@ -2219,7 +2219,7 @@
 					compatible = "mediatek,spmi-pmic-debug";
 				};
 
-				accdet {
+				accdet: accdet {
 					compatible = "mediatek,mt6368-accdet";
 					accdet-name = "mt63xx-accdet";
 					accdet-mic-vol = <8>;
