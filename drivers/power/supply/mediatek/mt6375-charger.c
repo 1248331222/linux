@@ -1057,12 +1057,11 @@ static void mt6375_chg_attach_pre_process(struct mt6375_chg_data *ddata,
 	}
 	atomic_set(&ddata->attach, attach);
 	if (attach) {
-		/* Start charging right away instead of waiting for BC1.2. */
+		/* Start charging right away instead of waiting for BC1.2.
+		 * Keep the DT-programmed limits (ichg=2000mA, aicr=3000mA,
+		 * cv=4450mV, mivr=4400mV) applied by init_setting; do not
+		 * raise CC here. */
 		mt6375_chg_enable_charging(ddata, true);
-		mt6375_chg_field_set(ddata, F_VBUS_OV, 14500);
-		mt6375_chg_field_set(ddata, F_IAICR, 3000);
-		mt6375_chg_field_set(ddata, F_CC, 3150);
-		mt6375_chg_field_set(ddata, F_VMIVR, 4400);
 	}
 	if (!queue_work(ddata->wq, &ddata->bc12_work)) {
 		dev_notice(ddata->dev, "%s bc12 work already queued\n", __func__);
