@@ -1810,9 +1810,13 @@ static const struct drm_driver panthor_drm_driver = {
 };
 
 #ifdef CONFIG_TRANSPARENT_HUGEPAGE
-bool panthor_transparent_hugepage = true;
+/*
+ * Transparent hugepage backing triggers page-table corruption with the
+ * 5-level/52-bit arm64 layout on this platform; keep it opt-in.
+ */
+bool panthor_transparent_hugepage;
 module_param_named(transparent_hugepage, panthor_transparent_hugepage, bool, 0400);
-MODULE_PARM_DESC(transparent_hugepage, "Use a dedicated tmpfs mount point with Transparent Hugepage enabled (true = default)");
+MODULE_PARM_DESC(transparent_hugepage, "Use a dedicated tmpfs mount point with Transparent Hugepage enabled (false = default)");
 #endif
 
 static int panthor_probe(struct platform_device *pdev)
