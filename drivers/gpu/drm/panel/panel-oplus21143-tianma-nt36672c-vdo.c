@@ -610,7 +610,7 @@ static int jdi_disable(struct drm_panel *panel)
 	}
 
 	ctx->enabled = false;
-	pr_info("debug for %s\n", __func__);
+	pr_debug("debug for %s\n", __func__);
 	return 0;
 }
 
@@ -647,7 +647,7 @@ static int jdi_unprepare(struct drm_panel *panel)
 
 	ctx->error = 0;
 	ctx->prepared = false;
-	pr_info("debug for %s-\n", __func__);
+	pr_debug("debug for %s-\n", __func__);
 
 	return 0;
 }
@@ -702,7 +702,7 @@ static int jdi_prepare(struct drm_panel *panel)
 			ctx->pinctrl_led_en = NULL;
 		} else {
 			int pinctrl_ret = pinctrl_select_state(ctx->pinctrl, ctx->pinctrl_led_en);
-			pr_info("debug for jdi_probe pinctrl led_en ret=%d\n", pinctrl_ret);
+			pr_debug("debug for jdi_probe pinctrl led_en ret=%d\n", pinctrl_ret);
 		}
 	}
 
@@ -722,7 +722,7 @@ static int jdi_prepare(struct drm_panel *panel)
 
 	ctx->prepared = true;
 
-	pr_info("debug for %s-\n", __func__);
+	pr_debug("debug for %s-\n", __func__);
 	return ret;
 }
 
@@ -761,10 +761,10 @@ static int jdi_enable(struct drm_panel *panel)
 	jdi_dcs_write_seq_static(ctx, 0xFB, 0x01);
 	jdi_dcs_write_seq_static(ctx, 0x53, 0x24);
 	jdi_dcs_write_seq_static(ctx, 0x51, 0x07, 0xFF);
-	pr_info("debug for jdi_enable backlight, error=%d\n", ctx->error);
+	pr_debug("debug for jdi_enable backlight, error=%d\n", ctx->error);
 
 	ctx->enabled = true;
-	pr_info("debug for %s\n", __func__);
+	pr_debug("debug for %s\n", __func__);
 	return 0;
 }
 
@@ -1492,7 +1492,7 @@ static void oplus_esd_backlight_recovery(struct drm_panel *panel, void *dsi,
 
 	bl_tb0[1] = esd_brightness >> 8;
 	bl_tb0[2] = esd_brightness & 0xFF;
-	pr_info("%s esd_brightness=%x bl_tb0[1]=%x, bl_tb0[2]=%x\n",
+	pr_debug("%s esd_brightness=%x bl_tb0[1]=%x, bl_tb0[2]=%x\n",
 		__func__, esd_brightness, bl_tb0[1], bl_tb0[2]);
 	cb(dsi, handle, bl_tb0, ARRAY_SIZE(bl_tb0));
 }
@@ -1628,7 +1628,7 @@ static int jdi_probe(struct mipi_dsi_device *dsi)
 	struct jdi *ctx;
 	int ret;
 
-	pr_info("debug for oplus21143_tianma_nt36672c_dsi_vdo %s+\n", __func__);
+	pr_debug("debug for oplus21143_tianma_nt36672c_dsi_vdo %s+\n", __func__);
 
 	/*
 	 * Upstream dual-panel coexistence check (:2528-2543): only bind when
@@ -1696,7 +1696,7 @@ static int jdi_probe(struct mipi_dsi_device *dsi)
 		return ret;
 #endif
 
-	pr_info("debug for %s end lcm,oplus21143_tianma_nt36672c_dsi_vdo\n",
+	pr_debug("debug for %s end lcm,oplus21143_tianma_nt36672c_dsi_vdo\n",
 		__func__);
 
 	return ret;

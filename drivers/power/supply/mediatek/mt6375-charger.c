@@ -656,7 +656,7 @@ static void mt6375_set_dpdm_voltage(struct mt6375_chg_data *ddata, int vdp, int 
 	};
 		ret = power_supply_get_property(ddata->psy,
 				POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT, &val);
-		dev_info(ddata->dev, "aicr input_current_limit %d\n", val.intval);
+		mt_dbg(ddata->dev, "aicr input_current_limit %d\n", val.intval);
 	/* turn on usb dp/dm to setting */
 	for (i = 0; i < ARRAY_SIZE(settings); i++) {
 		ret = mt6375_chg_field_set(ddata, settings[i].fd,
@@ -687,7 +687,8 @@ static void mt6375_set_dpdm_voltage(struct mt6375_chg_data *ddata, int vdp, int 
 		return;
 	}
 recover:
-	dev_err(ddata->dev, "set dpdm voltage error!\n");
+	if (vdp || vdm)
+		dev_err(ddata->dev, "set dpdm voltage error!\n");
 	/* we do not guarantee the recovery is OK */
 	for (; i >= 0; i--)
 		mt6375_chg_field_set(ddata, settings[i].fd, 0);
@@ -2731,7 +2732,7 @@ static irqreturn_t mt6375_adc_vbat_mon_ov_handler(int irq, void *data)
 	u32 cv;
 
 	mt6375_get_cv(ddata->chgdev, &cv);
-	dev_err(ddata->dev, "[MT6375_CHG] %s, cv = %dmV\n", __func__, U_TO_M(cv));
+	mt_dbg(ddata->dev, "[MT6375_CHG] %s, cv = %dmV\n", __func__, U_TO_M(cv));
 	return IRQ_HANDLED;
 }
 
