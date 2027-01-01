@@ -2107,6 +2107,7 @@ bias-disable;
 };
 
 #include "mt6895-oplus-qqcandy-battery.dtsi"
+#include "mt6895-oplus-qqcandy-camera.dtsi"
 
 
 /* ------------------------------------------------------------------

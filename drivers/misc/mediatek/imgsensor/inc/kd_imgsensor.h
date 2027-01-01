@@ -185,6 +185,7 @@
 #define XAGAOV02B10_SENSOR_ID                        0x002B
 #define SENSOR_DRVNAME_XAGAOV02B10_MIPI_RAW         "xagaov02b10_mipi_raw"
 
+#define OV64B_SENSOR_ID                              0x5664
 #define PEARLOV64B_SENSOR_ID                         0x6442
 #define SENSOR_DRVNAME_PEARLOV64B_MIPI_RAW           "pearlov64b_mipi_raw"
 #define PEARLOV16A1_SENSOR_ID                        0x1641
@@ -718,3 +719,17 @@ void KD_IMGSENSOR_PROFILE_I2C(char *tag, int trans_num);
 #define mDELAY(ms)     mdelay(ms)
 #define uDELAY(us)       udelay(us)
 #endif              /* _KD_IMGSENSOR_H */
+
+/* qqcandy (PGZ110 / 21143 & 22801) OPLUS sensors */
+#ifndef OV64B_SENSOR_ID_22801
+#define OV64B_SENSOR_ID_22801 0x566C
+#endif
+#ifndef IMX355_SENSOR_ID_21143
+#define IMX355_SENSOR_ID_21143 0x0359
+#endif
+#ifndef S5K3P9SP_SENSOR_ID_21143
+#define S5K3P9SP_SENSOR_ID_21143 0x5392
+#endif
+#ifndef GC02M1_SENSOR_ID_21143
+#define GC02M1_SENSOR_ID_21143 0xC023
+#endif
