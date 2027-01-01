@@ -16,6 +16,10 @@
 #include <dt-bindings/clock/mt6895-clk.h>
 #include <dt-bindings/gpio/gpio.h>
 
+&camisp {
+	mediatek,camsv-only;
+};
+
 &seninf_top {
 	seninf_csi_port_0: seninf_csi_port_0 {
 		compatible = "mediatek,seninf";
