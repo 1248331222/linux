@@ -3011,6 +3011,7 @@ static int mtk_battery_check_and_commit_stable_cycle(struct mtk_battery *gm)
 int battery_update_routine(void *arg)
 {
 	struct mtk_battery *gm = (struct mtk_battery *)arg;
+	bool uisoc_armed = false;
 	int ret = 0;
 
 	battery_update_psd(gm);
@@ -3022,6 +3023,10 @@ int battery_update_routine(void *arg)
 		if (gm->in_sleep)
 			goto in_sleep;
 		gm->fg_update_flag = 0;
+		if (!uisoc_armed && gm->algo.active) {
+			fgr_start_uisoc_tracking(gm);
+			uisoc_armed = true;
+		}
 		fg_drv_update_hw_status(gm);
 		if (!gm->rtc_validated)
 			mtk_battery_check_and_commit_stable_cycle(gm);

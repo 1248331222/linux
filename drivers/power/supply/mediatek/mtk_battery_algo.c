@@ -8,6 +8,8 @@
 
 #define CAR_MIN_GAP 15
 
+void fgr_set_int1(struct mtk_battery *gm);
+
 int set_kernel_soc(struct mtk_battery *gm, int _soc)
 {
 	gm->soc = (_soc + 50) / 100;
@@ -1196,6 +1198,110 @@ void fgr_update_c_dod(struct mtk_battery *gm)
 		algo->fg_c_soc);
 }
 
+/*
+ * Estimate pack SOC from the loaded terminal voltage.  The profile table
+ * voltage is open-circuit voltage (tenths of mV); compensate the terminal
+ * voltage with the cell + sense resistance drop for the present current.
+ * current is reported in 0.1 mA and resistances in 0.1 mOhm, so
+ * current * resistance / 10000 is IR drop in 0.1 mV units.
+ */
+static int battery_estimate_soc_from_voltage(struct mtk_battery *gm,
+					     bool require_current)
+{
+	struct fuel_gauge_table_custom_data *ptable = &gm->fg_table_cust_data;
+	struct fuel_gauge_custom_data *pdata = &gm->fg_cust_data;
+	struct fuelgauge_profile_struct *profile_p;
+	int vbat_mv, vbat, curr, soc, dod, r_raw, r_total, ir, ocv;
+	int i, n, loop;
+
+	vbat_mv = gauge_get_int_property(GAUGE_PROP_PTIM_BATTERY_VOLTAGE);
+	if (vbat_mv < 2500 || vbat_mv > 4700)
+		vbat_mv = gauge_get_int_property(GAUGE_PROP_BATTERY_VOLTAGE);
+	if (vbat_mv >= 10000)
+		vbat_mv /= 1000;
+	if (vbat_mv < 2500 || vbat_mv > 4700)
+		return -1;
+
+	vbat = vbat_mv * 10;
+	curr = gauge_get_int_property(GAUGE_PROP_BATTERY_CURRENT);
+	if (curr > 100000 || curr < -100000)
+		curr = 0;
+	/* Early in probe the instantaneous current is not readable yet. */
+	if (curr == 0 && require_current)
+		return -1;
+
+	soc = OCV_to_SOC_c(gm, vbat);
+	profile_p = fg_get_profile(gm, ptable->temperature_tb1);
+	n = fg_get_saddles(gm);
+	if (!profile_p || n <= 0)
+		return soc;
+
+	for (loop = 0; loop < 2; loop++) {
+		dod = 10000 - soc;
+		if (dod < 0)
+			dod = 0;
+		if (dod > 10000)
+			dod = 10000;
+		for (i = 0; i < n - 1; i++) {
+			if (profile_p[i].percentage >= dod)
+				break;
+		}
+		r_raw = profile_p[i].resistance;
+		r_total = r_raw + gm->gauge->hw_status.r_fg_value +
+			  pdata->fg_meter_resistance;
+		if (r_total < 200)
+			r_total = 200;
+		ir = (int)(((long long)curr * r_total) / 10000);
+		ocv = vbat - ir;
+		if (ocv < 31000)
+			ocv = 31000;
+		if (ocv > 44600)
+			ocv = 44600;
+		soc = OCV_to_SOC_c(gm, ocv);
+		if (soc < 0)
+			soc = 0;
+		if (soc > 10000)
+			soc = 10000;
+	}
+
+	bm_err("[%s] vbat=%d(mV) curr=%d(0.1mA) IR=%d(0.1mV) ocv=%d soc=%d\n",
+		__func__, vbat_mv, curr, ir, ocv, soc);
+	return soc;
+}
+
+/*
+ * After probe has settled, make sure the coulomb thresholds are really
+ * programmed.  On qqcandy the thresholds set from battery_algo_init() are
+ * not retained by the gauge, so no COULOMB_L interrupt (and no UI SOC
+ * update) happens until they are re-armed.  Called once from the battery
+ * monitor thread before the first hw_status refresh.
+ */
+void fgr_start_uisoc_tracking(struct mtk_battery *gm)
+{
+	struct mtk_battery_algo *algo;
+	int ocv_soc;
+
+	if (!gm || !gm->algo.active)
+		return;
+
+	algo = &gm->algo;
+	ocv_soc = battery_estimate_soc_from_voltage(gm, true);
+	if (ocv_soc >= 0 && abs(ocv_soc - algo->fg_c_d0_soc) > 300) {
+		bm_err("[%s] late OCV correction: soc %d -> %d\n",
+			__func__, algo->fg_c_d0_soc, ocv_soc);
+		algo->fg_c_d0_soc = ocv_soc;
+		algo->fg_c_d0_ocv = SOC_to_OCV_c(gm, ocv_soc);
+		Set_fg_c_d0_by_ocv(gm, algo->fg_c_d0_ocv);
+		algo->ui_d0_soc = ocv_soc;
+		algo->ui_soc = ocv_soc;
+		algo->rtc_ui_soc = ocv_soc;
+	}
+
+	fgr_update_c_dod(gm);
+	fgr_set_soc_by_vc_mode(gm);
+	fgr_set_int1(gm);
+}
+
 void fgr_dod_init(struct mtk_battery *gm)
 {
 	int init_swocv = get_ptim_vbat();
@@ -1203,6 +1309,7 @@ void fgr_dod_init(struct mtk_battery *gm)
 	int con0_uisoc = gauge_get_int_property(GAUGE_PROP_RTC_UI_SOC);
 	int rtc_invalid = (gm && gm->gauge) ? gm->gauge->hw_status.rtc_invalid : 1;
 	int is_bat_plugout = (gm && gm->gauge) ? gm->gauge->hw_status.is_bat_plugout : 1;
+	int ocv_soc, ocv_reliable = 1;
 
 	struct mtk_battery_algo *algo;
 	struct fuel_gauge_table_custom_data *ptable;
@@ -1215,18 +1322,33 @@ void fgr_dod_init(struct mtk_battery *gm)
 	algo->rtc_ui_soc = UNIT_TRANS_100 * con0_uisoc;
 	init_swocv = gauge_get_int_property(GAUGE_PROP_PTIM_BATTERY_VOLTAGE)
 		* 10;
+	ocv_soc = battery_estimate_soc_from_voltage(gm, true);
+	if (ocv_soc < 0) {
+		ocv_reliable = 0;
+		ocv_soc = OCV_to_SOC_c(gm, init_swocv);
+	}
 
-	bm_err("[%s] pre-check: rtc_invalid=%d, is_bat_plugout=%d, con0_uisoc=%d, con0_soc=%d\n",
-		__func__, rtc_invalid, is_bat_plugout, con0_uisoc, con0_soc);
+	bm_err("[%s] pre-check: rtc_invalid=%d, is_bat_plugout=%d, con0_uisoc=%d, con0_soc=%d ocv_soc=%d\n",
+		__func__, rtc_invalid, is_bat_plugout, con0_uisoc, con0_soc,
+		ocv_soc);
 
 	if (rtc_invalid == 0 && is_bat_plugout == 0 &&
 	    con0_uisoc > 0 && con0_uisoc <= 100 && con0_soc != 0) {
-		algo->ui_d0_soc = algo->rtc_ui_soc;
-		algo->fg_c_d0_soc = UNIT_TRANS_100 * con0_soc;
-		bm_err("[%s] Restore Path: ui=%d con0_soc=%d\n",
-			__func__, con0_uisoc, con0_soc);
+		if (ocv_reliable &&
+		    abs(ocv_soc - UNIT_TRANS_100 * con0_soc) > 1000) {
+			bm_err("[%s] OCV mismatch: saved core=%d%% ocv=%d%%, using OCV\n",
+				__func__, con0_soc, (ocv_soc + 50) / 100);
+			algo->ui_d0_soc = ocv_soc;
+			algo->rtc_ui_soc = ocv_soc;
+			algo->fg_c_d0_soc = ocv_soc;
+		} else {
+			algo->ui_d0_soc = algo->rtc_ui_soc;
+			algo->fg_c_d0_soc = UNIT_TRANS_100 * con0_soc;
+			bm_err("[%s] Restore Path: ui=%d con0_soc=%d\n",
+				__func__, con0_uisoc, con0_soc);
+		}
 	} else {
-		algo->rtc_ui_soc = OCV_to_SOC_c(gm, init_swocv);
+		algo->rtc_ui_soc = ocv_soc;
 		algo->fg_c_d0_soc = algo->rtc_ui_soc;
 
 		if (algo->rtc_ui_soc < 0) {
