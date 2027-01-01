@@ -3288,6 +3288,12 @@ int mt6368_accdet_init(struct snd_soc_component *component,
 	}
 
 	accdet->jack.jack->input_dev->id.bustype = BUS_HOST;
+	/* Standard UCM jack controls (Headphone Jack / Headset Mic Jack) are
+	 * separate kctls from the aggregate "Headset Jack" control. */
+	snd_jack_add_new_kctl(accdet->jack.jack, "Headphone Jack",
+			      SND_JACK_HEADPHONE);
+	snd_jack_add_new_kctl(accdet->jack.jack, "Headset Mic Jack",
+			      SND_JACK_MICROPHONE);
 	snd_jack_set_key(accdet->jack.jack, SND_JACK_BTN_0, KEY_MEDIA);
 	snd_jack_set_key(accdet->jack.jack, SND_JACK_BTN_1, MEDIA_NEXT_SCAN_CODE);
 	snd_jack_set_key(accdet->jack.jack, SND_JACK_BTN_2, MEDIA_PREVIOUS_SCAN_CODE);
