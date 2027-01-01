@@ -29,10 +29,14 @@ static void wake_up_gauge_coulomb(struct mtk_battery *gm)
 		cs->wlock->active,
 		cs->coulomb_thread_timeout);
 
-	mutex_lock(&cs->hw_coulomb_lock);
-	gauge_set_property(GAUGE_PROP_COULOMB_HT_INTERRUPT, 300);
-	gauge_set_property(GAUGE_PROP_COULOMB_LT_INTERRUPT, 300);
-	mutex_unlock(&cs->hw_coulomb_lock);
+	/*
+	 * Do NOT reprogram the comparator thresholds here.  The MT6375 gauge
+	 * raises a fresh coulomb interrupt as soon as CARTH is written; doing
+	 * that from the interrupt path creates a self-sustaining interrupt
+	 * storm (irq/264 + gauge_coulomb_thread burning a core and heating
+	 * the phone).  Thresholds are programmed by gauge_coulomb_start() and
+	 * gauge_coulomb_int_handler() only.
+	 */
 	spin_lock_irqsave(&cs->slock, flags);
 	if (cs->wlock->active == 0)
 		__pm_stay_awake(cs->wlock);
@@ -298,6 +302,15 @@ static void gauge_coulomb_int_handler(struct mtk_coulomb_service *cs)
 	bm_debug("[%s] car:%d preCar:%d\n",
 		__func__,
 		car, cs->pre_coulomb);
+
+	/*
+	 * A threshold register write can latch one extra spurious interrupt
+	 * before the new threshold takes effect.  If the coulomb counter has
+	 * not moved since the last interrupt, there is nothing to consume or
+	 * reprogram; returning here breaks the write -> irq -> write loop.
+	 */
+	if (car == cs->pre_coulomb)
+		return;
 
 	if (list_empty(&cs->coulomb_head_plus) != true) {
 		pos = cs->coulomb_head_plus.next;

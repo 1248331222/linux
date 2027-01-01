@@ -698,7 +698,7 @@ static u8 get_rtc_spare0_fg_value(struct mtk_gauge *gauge)
 	return data;
 }
 
-static void set_rtc_spare0_fg_value(struct mtk_gauge *gauge, u8 val)
+static int set_rtc_spare0_fg_value(struct mtk_gauge *gauge, u8 val)
 {
 	struct nvmem_cell *cell;
 	u32 length = 1;
@@ -706,14 +706,18 @@ static void set_rtc_spare0_fg_value(struct mtk_gauge *gauge, u8 val)
 
 	cell = nvmem_cell_get(&gauge->pdev->dev, "initialization");
 	if (IS_ERR(cell)) {
-		bm_err("[%s]get rtc cell fail\n", __func__);
-		return;
+		bm_err("[%s] get rtc cell fail: %ld\n", __func__, PTR_ERR(cell));
+		return PTR_ERR(cell);
 	}
 
 	ret = nvmem_cell_write(cell, &val, length);
 	nvmem_cell_put(cell);
-	if (ret != length)
-		bm_err("[%s] write rtc cell fail\n", __func__);
+	if (ret != length) {
+		bm_err("[%s] write rtc cell fail: %d\n", __func__, ret);
+		return (ret < 0) ? ret : -EIO;
+	}
+
+	return 0;
 }
 
 static u8 get_rtc_spare_fg_value(struct mtk_gauge *gauge)
@@ -742,7 +746,7 @@ static u8 get_rtc_spare_fg_value(struct mtk_gauge *gauge)
 	return data;
 }
 
-static void set_rtc_spare_fg_value(struct mtk_gauge *gauge, u8 val)
+static int set_rtc_spare_fg_value(struct mtk_gauge *gauge, u8 val)
 {
 	struct nvmem_cell *cell;
 	u32 length = 1;
@@ -750,17 +754,20 @@ static void set_rtc_spare_fg_value(struct mtk_gauge *gauge, u8 val)
 
 	cell = nvmem_cell_get(&gauge->pdev->dev, "state-of-charge");
 	if (IS_ERR(cell)) {
-		bm_err("[%s]get rtc cell fail\n", __func__);
-		return;
+		bm_err("[%s] get rtc cell fail: %ld\n", __func__, PTR_ERR(cell));
+		return PTR_ERR(cell);
 	}
 
 	ret = nvmem_cell_write(cell, &val, length);
 	nvmem_cell_put(cell);
 
-	if (ret != length)
-		bm_err("[%s] write rtc cell fail\n", __func__);
+	if (ret != length) {
+		bm_err("[%s] write rtc cell fail: %d\n", __func__, ret);
+		return (ret < 0) ? ret : -EIO;
+	}
 
 	bm_debug("[%s] val=%d\n", __func__, val);
+	return 0;
 }
 
 static void fgauge_read_RTC_boot_status(struct mtk_gauge *gauge)
@@ -2153,40 +2160,73 @@ static int reset_fg_rtc_set(struct mtk_gauge *gauge, struct mtk_gauge_sysfs_fiel
 	int temp_value;
 	u8 spare0_reg, after_rst_spare0_reg;
 	u8 spare3_reg, after_rst_spare3_reg;
+	int ret;
 
-	fgauge_read_RTC_boot_status(gauge);
+	if (gauge->gm->disableGM30)
+		return 0;
 
-	/* read spare0 */
+	/* read current spare0 and spare3 */
 	spare0_reg = get_rtc_spare0_fg_value(gauge);
-
-	/* raise 15b to reset */
-	if ((hw_id & 0xff00) == 0x3500) {
-		temp_value = 0x80;
-		set_rtc_spare0_fg_value(gauge, temp_value);
-		mdelay(1);
-		temp_value = 0x00;
-		set_rtc_spare0_fg_value(gauge, temp_value);
-	} else {
-		temp_value = 0x80;
-		set_rtc_spare0_fg_value(gauge, temp_value);
-		mdelay(1);
-		temp_value = 0x20;
-		set_rtc_spare0_fg_value(gauge, temp_value);
-	}
-
-	/* read spare0 again */
-	after_rst_spare0_reg = get_rtc_spare0_fg_value(gauge);
-
-	/* read spare3 */
 	spare3_reg = get_rtc_spare_fg_value(gauge);
 
-	/* set spare3 0x7f */
-	set_rtc_spare_fg_value(gauge, spare3_reg | 0x80);
+	/*
+	 * Phase 1: Clear battery unplug status in FG2 (SPARE_FG2, 0x5d4)
+	 * Pulse Bit7 (0x80) -> 1ms -> Bit5 (0x20)
+	 */
+	if ((hw_id & 0xff00) == 0x3500) {
+		temp_value = 0x80;
+		ret = set_rtc_spare0_fg_value(gauge, temp_value);
+		if (ret)
+			return ret;
+		mdelay(1);
+		temp_value = 0x00;
+		ret = set_rtc_spare0_fg_value(gauge, temp_value);
+		if (ret)
+			return ret;
+	} else {
+		temp_value = 0x80;
+		ret = set_rtc_spare0_fg_value(gauge, temp_value);
+		if (ret)
+			return ret;
+		mdelay(1);
+		temp_value = 0x20;
+		ret = set_rtc_spare0_fg_value(gauge, temp_value);
+		if (ret)
+			return ret;
+	}
 
-	/* read spare3 again */
+	/* Phase 2: verify unplug clear */
+	after_rst_spare0_reg = get_rtc_spare0_fg_value(gauge);
+	if ((after_rst_spare0_reg & 0x20) == 0) {
+		bm_err("[%s] FG2 Bit5 clear unplug verify failed: 0x%02x\n",
+			__func__, after_rst_spare0_reg);
+		return -EIO;
+	}
+
+	/* Phase 3: commit FG3 Bit7 valid, preserving UI SOC payload */
+	spare3_reg = get_rtc_spare_fg_value(gauge);
+	ret = set_rtc_spare_fg_value(gauge, (u8)((spare3_reg & 0x7f) | 0x80));
+	if (ret)
+		return ret;
+
+	/* Phase 4: verify valid bit */
 	after_rst_spare3_reg = get_rtc_spare_fg_value(gauge);
+	if ((after_rst_spare3_reg & 0x80) == 0) {
+		bm_err("[%s] FG3 Bit7 valid bit verify failed: 0x%02x\n",
+			__func__, after_rst_spare3_reg);
+		return -EIO;
+	}
 
-	bm_err("[fgauge_read_RTC_boot_status] spare0 0x%x 0x%x, spare3 0x%x 0x%x\n",
+	/* Phase 5: sync in-memory status */
+	fgauge_read_RTC_boot_status(gauge);
+	if (gauge->hw_status.rtc_invalid != 0 || gauge->hw_status.is_bat_plugout != 0) {
+		bm_err("[%s] hw_status sync failed: rtc_invalid=%d is_bat_plugout=%d\n",
+			__func__, gauge->hw_status.rtc_invalid,
+			gauge->hw_status.is_bat_plugout);
+		return -EIO;
+	}
+
+	bm_err("[fgauge_reset_fg_rtc] verified SUCCESS: spare0 0x%02x -> 0x%02x, spare3 0x%02x -> 0x%02x\n",
 		spare0_reg, after_rst_spare0_reg, spare3_reg, after_rst_spare3_reg);
 
 	return 0;
@@ -2654,14 +2694,12 @@ static int rtc_ui_soc_set(struct mtk_gauge *gauge, struct mtk_gauge_sysfs_field_
 	int new_spare3_reg = 0;
 
 	spare3_reg_valid = (spare3_reg & 0x80);
-	new_spare3_reg = spare3_reg_valid + val;
-
-	set_rtc_spare_fg_value(gauge, new_spare3_reg);
+	new_spare3_reg = spare3_reg_valid + (val & 0x7f);
 
 	bm_debug("[%s] ui_soc=%d, spare3_reg=0x%x, valid:%d, new_spare3_reg:0x%x\n",
 		__func__, val, spare3_reg, spare3_reg_valid, new_spare3_reg);
 
-	return 1;
+	return set_rtc_spare_fg_value(gauge, new_spare3_reg);
 }
 
 static void switch_vbat2_det_time(int _prd, int *value)
@@ -3985,6 +4023,30 @@ static int mt6375_gauge_probe(struct platform_device *pdev)
 	if (ret) {
 		dev_err(&pdev->dev, "Failed to get all interrupts\n");
 		goto out_irq_chip;
+	}
+
+	{
+		struct nvmem_cell *cell;
+
+		cell = nvmem_cell_get(&pdev->dev, "initialization");
+		if (IS_ERR(cell)) {
+			if (PTR_ERR(cell) == -EPROBE_DEFER) {
+				ret = -EPROBE_DEFER;
+				goto out_irq_chip;
+			}
+		} else {
+			nvmem_cell_put(cell);
+		}
+
+		cell = nvmem_cell_get(&pdev->dev, "state-of-charge");
+		if (IS_ERR(cell)) {
+			if (PTR_ERR(cell) == -EPROBE_DEFER) {
+				ret = -EPROBE_DEFER;
+				goto out_irq_chip;
+			}
+		} else {
+			nvmem_cell_put(cell);
+		}
 	}
 
 	ret = mtk_gauge_proprietary_init(priv);

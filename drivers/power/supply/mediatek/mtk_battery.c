@@ -985,153 +985,22 @@ int volttotemp(struct mtk_battery *gm, int dwVolt, int volt_cali)
 
 int force_get_tbat_internal(struct mtk_battery *gm, bool update)
 {
-	int bat_temperature_volt = 2;
-	int bat_temperature_val = 0;
-	static int pre_bat_temperature_val = -1;
-	int fg_r_value = 0;
-	int fg_meter_res_value = 0;
-	int fg_current_temp = 0;
-	bool fg_current_state = false;
-	int bat_temperature_volt_temp = 0;
-	int vol_cali = 0;
-	static int pre_bat_temperature_volt_temp, pre_bat_temperature_volt;
-	static int pre_fg_current_temp;
-	static int pre_fg_current_state;
-	static int pre_fg_r_value;
-	static int pre_bat_temperature_val2;
-	ktime_t ctime = 0, dtime = 0, pre_time = 0;
-	struct timespec64 tmp_time;
+	int bat_temperature_volt = 0;
+	int bat_temperature_val = 25;
 	int ret = 0;
 
-	/* not use MTK gauge return default 25C */
-	return 25;
-	if (update == true || pre_bat_temperature_val == -1) {
-		/* Get V_BAT_Temperature */
-		ret = gauge_get_property(GAUGE_PROP_BATTERY_TEMPERATURE_ADC,
-			&bat_temperature_volt);
+	ret = gauge_get_property(GAUGE_PROP_BATTERY_TEMPERATURE_ADC,
+		&bat_temperature_volt);
+	bm_debug("[%s] ret=%d, bat_temperature_volt=%d\n",
+		 __func__, ret, bat_temperature_volt);
 
-		if (ret == -EHOSTDOWN)
-			return ret;
+	if (ret == -EHOSTDOWN)
+		return 25;
 
-		gm->baton = bat_temperature_volt;
+	gm->baton = bat_temperature_volt;
 
-		if (bat_temperature_volt != 0) {
-			fg_r_value = gm->fg_cust_data.com_r_fg_value;
-			if (gm->no_bat_temp_compensate == 0)
-				fg_meter_res_value =
-				gm->fg_cust_data.com_fg_meter_resistance;
-			else
-				fg_meter_res_value = 0;
-
-			gauge_get_property(GAUGE_PROP_BATTERY_CURRENT,
-				&fg_current_temp);
-
-			gm->ibat = fg_current_temp;
-
-			if (fg_current_temp > 0)
-				fg_current_state = true;
-
-			fg_current_temp = abs(fg_current_temp) / 10;
-
-			if (fg_current_state == true) {
-				bat_temperature_volt_temp =
-					bat_temperature_volt;
-				bat_temperature_volt =
-				bat_temperature_volt -
-				((fg_current_temp *
-					(fg_meter_res_value + fg_r_value))
-						/ 10000);
-				vol_cali =
-					-((fg_current_temp *
-					(fg_meter_res_value + fg_r_value))
-						/ 10000);
-			} else {
-				bat_temperature_volt_temp =
-					bat_temperature_volt;
-				bat_temperature_volt =
-				bat_temperature_volt +
-				((fg_current_temp *
-				(fg_meter_res_value + fg_r_value)) / 10000);
-				vol_cali =
-					((fg_current_temp *
-					(fg_meter_res_value + fg_r_value))
-					/ 10000);
-			}
-
-			bat_temperature_val =
-				volttotemp(gm,
-				bat_temperature_volt,
-				vol_cali);
-		}
-
-		bm_notice("[%s] %d,%d,%d,%d,%d,%d r:%d %d %d\n",
-			__func__,
-			bat_temperature_volt_temp, bat_temperature_volt,
-			fg_current_state, fg_current_temp,
-			fg_r_value, bat_temperature_val,
-			fg_meter_res_value, fg_r_value,
-			gm->no_bat_temp_compensate);
-
-		if (pre_bat_temperature_val2 == 0) {
-			pre_bat_temperature_volt_temp =
-				bat_temperature_volt_temp;
-			pre_bat_temperature_volt = bat_temperature_volt;
-			pre_fg_current_temp = fg_current_temp;
-			pre_fg_current_state = fg_current_state;
-			pre_fg_r_value = fg_r_value;
-			pre_bat_temperature_val2 = bat_temperature_val;
-			pre_time = ktime_get_boottime();
-		} else {
-			ctime = ktime_get_boottime();
-			dtime = ktime_sub(ctime, pre_time);
-			tmp_time = ktime_to_timespec64(dtime);
-
-			if ((tmp_time.tv_sec <= 20) &&
-				(abs(pre_bat_temperature_val2 -
-				bat_temperature_val) >= 5)) {
-				bm_err("[%s][err] current:%d,%d,%d,%d,%d,%d pre:%d,%d,%d,%d,%d,%d\n",
-					__func__,
-					bat_temperature_volt_temp,
-					bat_temperature_volt,
-					fg_current_state,
-					fg_current_temp,
-					fg_r_value,
-					bat_temperature_val,
-					pre_bat_temperature_volt_temp,
-					pre_bat_temperature_volt,
-					pre_fg_current_state,
-					pre_fg_current_temp,
-					pre_fg_r_value,
-					pre_bat_temperature_val2);
-				/*pmic_auxadc_debug(1);*/
-				WARN_ON(1);
-			}
-
-			pre_bat_temperature_volt_temp =
-				bat_temperature_volt_temp;
-			pre_bat_temperature_volt = bat_temperature_volt;
-			pre_fg_current_temp = fg_current_temp;
-			pre_fg_current_state = fg_current_state;
-			pre_fg_r_value = fg_r_value;
-			pre_bat_temperature_val2 = bat_temperature_val;
-			pre_time = ctime;
-
-			tmp_time = ktime_to_timespec64(dtime);
-
-			bm_trace("[%s] current:%d,%d,%d,%d,%d,%d pre:%d,%d,%d,%d,%d,%d time:%d\n",
-				__func__,
-				bat_temperature_volt_temp, bat_temperature_volt,
-				fg_current_state, fg_current_temp,
-				fg_r_value, bat_temperature_val,
-				pre_bat_temperature_volt_temp,
-				pre_bat_temperature_volt,
-				pre_fg_current_state, pre_fg_current_temp,
-				pre_fg_r_value,
-				pre_bat_temperature_val2, tmp_time.tv_sec);
-		}
-	} else {
-		bat_temperature_val = pre_bat_temperature_val;
-	}
+	if (bat_temperature_volt > 0)
+		bat_temperature_val = volttotemp(gm, bat_temperature_volt, 0);
 
 	return bat_temperature_val;
 }
@@ -1209,6 +1078,7 @@ int gauge_set_property(enum gauge_property gp,
 	struct mtk_gauge *gauge;
 	struct power_supply *psy;
 	struct mtk_gauge_sysfs_field_info *attr;
+	int ret = 0;
 
 	psy = power_supply_get_by_name("mtk-gauge");
 	if (psy == NULL)
@@ -1223,14 +1093,14 @@ int gauge_set_property(enum gauge_property gp,
 	}
 	if (attr[gp].prop == gp) {
 		mutex_lock(&gauge->ops_lock);
-		attr[gp].set(gauge, &attr[gp], val);
+		ret = attr[gp].set(gauge, &attr[gp], val);
 		mutex_unlock(&gauge->ops_lock);
 	} else {
 		bm_err("%s gp:%d idx error\n", __func__, gp);
 		return -ENOTSUPP;
 	}
 
-	return 0;
+	return ret;
 }
 
 /* ============================================================ */
@@ -3054,6 +2924,90 @@ static void fg_drv_update_hw_status(struct mtk_battery *gm)
 	hrtimer_start(&gm->fg_hrtimer, ktime, HRTIMER_MODE_REL);
 }
 
+static int mtk_battery_check_and_commit_stable_cycle(struct mtk_battery *gm)
+{
+	int ret, live_vbat = 0, live_vbat_mv = 0;
+	int ui_soc_pct, core_soc_pct;
+	int read_core_soc = 0, read_ui_soc = 0;
+	u8 fg2_val, fg3_val;
+	int rtc_invalid, is_bat_plugout;
+
+	if (!gm || !gm->gauge)
+		return -ENODEV;
+
+	if (gm->rtc_validated)
+		return 0;
+
+	if (battery_get_int_property(BAT_PROP_INIT_DONE) != 1)
+		return 0;
+
+	if (gauge_get_int_property(GAUGE_PROP_BATTERY_EXIST) != 1)
+		return 0;
+
+	ret = gauge_get_property(GAUGE_PROP_BATTERY_VOLTAGE, &live_vbat);
+	if (ret)
+		return ret;
+
+	live_vbat_mv = (live_vbat < 10000) ? live_vbat : (live_vbat / 1000);
+	if (live_vbat_mv < 2800 || live_vbat_mv > 4600)
+		return 0;
+
+	if (gm->algo.quse_tb1 <= 0)
+		return 0;
+
+	fgr_update_c_dod(gm);
+
+	if (gm->algo.ui_soc < 100 || gm->algo.ui_soc > 10000)
+		return 0;
+	if (gm->algo.soc < 100 || gm->algo.soc > 10000)
+		return 0;
+
+	ui_soc_pct = (gm->algo.ui_soc + 50) / 100;
+	core_soc_pct = (gm->algo.soc + 50) / 100;
+	if (ui_soc_pct < 1 || ui_soc_pct > 100 ||
+	    core_soc_pct < 1 || core_soc_pct > 100)
+		return 0;
+
+	ret = gauge_set_property(GAUGE_PROP_CON0_SOC, core_soc_pct * 100);
+	if (ret)
+		return ret;
+
+	ret = gauge_set_property(GAUGE_PROP_RTC_UI_SOC, ui_soc_pct);
+	if (ret)
+		return ret;
+
+	ret = gauge_set_property(GAUGE_PROP_RESET_FG_RTC, 0);
+	if (ret)
+		return ret;
+
+	ret = gauge_get_property(GAUGE_PROP_CON0_SOC, &read_core_soc);
+	if (ret)
+		return ret;
+	ret = gauge_get_property(GAUGE_PROP_RTC_UI_SOC, &read_ui_soc);
+	if (ret)
+		return ret;
+
+	fg2_val = gm->gauge->hw_status.gspare0_reg;
+	fg3_val = gm->gauge->hw_status.gspare3_reg;
+	rtc_invalid = gm->gauge->hw_status.rtc_invalid;
+	is_bat_plugout = gm->gauge->hw_status.is_bat_plugout;
+
+	if (is_bat_plugout != 0 || (fg2_val & 0x20) == 0)
+		return -EIO;
+
+	if (rtc_invalid != 0 || (fg3_val & 0x80) == 0 ||
+	    read_ui_soc != ui_soc_pct)
+		return -EIO;
+
+	if (read_core_soc != core_soc_pct)
+		return -EIO;
+
+	gm->rtc_validated = true;
+	bm_err("[%s] commit OK: ui=%d%% core=%d%% fg2=0x%02x fg3=0x%02x\n",
+		__func__, ui_soc_pct, core_soc_pct, fg2_val, fg3_val);
+	return 0;
+}
+
 int battery_update_routine(void *arg)
 {
 	struct mtk_battery *gm = (struct mtk_battery *)arg;
@@ -3069,6 +3023,8 @@ int battery_update_routine(void *arg)
 			goto in_sleep;
 		gm->fg_update_flag = 0;
 		fg_drv_update_hw_status(gm);
+		if (!gm->rtc_validated)
+			mtk_battery_check_and_commit_stable_cycle(gm);
 in_sleep:
 		mutex_unlock(&gm->fg_update_lock);
 	}
@@ -3858,6 +3814,7 @@ int battery_init(struct platform_device *pdev)
 	gm->thermal_level = 0;
 	mutex_init(&gm->fg_update_lock);
 	gm->shipmode_flag = false;
+	gm->rtc_validated = false;
 
 	init_waitqueue_head(&gm->wait_que);
 

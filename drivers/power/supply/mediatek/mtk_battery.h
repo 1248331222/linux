@@ -929,6 +929,7 @@ struct mtk_battery {
 	bool ntc_disable_nafg;
 	bool cmd_disable_nafg;
         bool shipmode_flag;
+	bool rtc_validated;
 
 	/*battery plug in out*/
 	int chr_type;
@@ -1156,6 +1157,7 @@ extern int dump_pseudo100(enum charge_sel select);
 
 /* mtk_battery_algo.c */
 extern void battery_algo_init(struct mtk_battery *gm);
+extern void fgr_update_c_dod(struct mtk_battery *gm);
 extern void do_fg_algo(struct mtk_battery *gm, unsigned int intr_num);
 extern void fg_bat_temp_int_internal(struct mtk_battery *gm);
 /* mtk_battery_algo.c end */

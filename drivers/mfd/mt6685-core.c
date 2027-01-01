@@ -19,9 +19,13 @@
  */
 static const struct mfd_cell mt6685_devs[] = {
 	{
+		.name = "mt6685-rtc",
+		.of_compatible = "mediatek,mt6685-rtc",
+	},
+	{
 		.name = "mt6685-audclk",
 		.of_compatible = "mediatek,mt6685-audclk",
-	}
+	},
 };
 
 static const struct regmap_config spmi_regmap_config = {

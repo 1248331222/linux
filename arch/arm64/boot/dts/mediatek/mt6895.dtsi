@@ -2528,9 +2528,6 @@
 			mt6685_mfd@9 {
 				compatible = "mediatek,mt6685";
 				reg = <9 0>;
-				interrupts = <9>;
-				interrupt-controller;
-				#interrupt-cells = <2>;
 				#address-cells = <1>;
 				#size-cells = <0>;
 

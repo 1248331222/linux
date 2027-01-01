@@ -1201,6 +1201,8 @@ void fgr_dod_init(struct mtk_battery *gm)
 	int init_swocv = get_ptim_vbat();
 	int con0_soc = gauge_get_int_property(GAUGE_PROP_CON0_SOC);
 	int con0_uisoc = gauge_get_int_property(GAUGE_PROP_RTC_UI_SOC);
+	int rtc_invalid = (gm && gm->gauge) ? gm->gauge->hw_status.rtc_invalid : 1;
+	int is_bat_plugout = (gm && gm->gauge) ? gm->gauge->hw_status.is_bat_plugout : 1;
 
 	struct mtk_battery_algo *algo;
 	struct fuel_gauge_table_custom_data *ptable;
@@ -1214,7 +1216,16 @@ void fgr_dod_init(struct mtk_battery *gm)
 	init_swocv = gauge_get_int_property(GAUGE_PROP_PTIM_BATTERY_VOLTAGE)
 		* 10;
 
-	if (algo->rtc_ui_soc == 0 || con0_soc == 0) {
+	bm_err("[%s] pre-check: rtc_invalid=%d, is_bat_plugout=%d, con0_uisoc=%d, con0_soc=%d\n",
+		__func__, rtc_invalid, is_bat_plugout, con0_uisoc, con0_soc);
+
+	if (rtc_invalid == 0 && is_bat_plugout == 0 &&
+	    con0_uisoc > 0 && con0_uisoc <= 100 && con0_soc != 0) {
+		algo->ui_d0_soc = algo->rtc_ui_soc;
+		algo->fg_c_d0_soc = UNIT_TRANS_100 * con0_soc;
+		bm_err("[%s] Restore Path: ui=%d con0_soc=%d\n",
+			__func__, con0_uisoc, con0_soc);
+	} else {
 		algo->rtc_ui_soc = OCV_to_SOC_c(gm, init_swocv);
 		algo->fg_c_d0_soc = algo->rtc_ui_soc;
 
@@ -1231,9 +1242,6 @@ void fgr_dod_init(struct mtk_battery *gm)
 			init_swocv, algo->fg_c_d0_soc,
 			algo->ui_d0_soc, algo->rtc_ui_soc,
 			con0_soc, con0_uisoc);
-	} else {
-		algo->ui_d0_soc = algo->rtc_ui_soc;
-		algo->fg_c_d0_soc = UNIT_TRANS_100 * con0_soc;
 	}
 
 	algo->fg_c_d0_ocv = SOC_to_OCV_c(gm, algo->fg_c_d0_soc);
