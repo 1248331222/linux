@@ -39,6 +39,7 @@
 	enable_tmp_intr_suspend = <0>;
 	ACTIVE_TABLE = <5>;
 	MULTI_TEMP_GAUGE0 = <1>;
+	RBAT_PULL_UP_R = <100000>;
 	RBAT_PULL_UP_VOLT = <1840>;
 	FUELGAGUE_APPLY = <1>;
 	IS_SUBBOARD_TEMP_SUPPORT = <0>;

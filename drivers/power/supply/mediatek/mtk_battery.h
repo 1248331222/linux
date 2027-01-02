@@ -683,6 +683,7 @@ struct battery_temperature_table {
 	unsigned int rbat_pull_up_r;
 	unsigned int rbat_pull_up_volt;
 	unsigned int bif_ntc_r;
+	unsigned int table_size;
 };
 
 enum Fg_interrupt_flags {

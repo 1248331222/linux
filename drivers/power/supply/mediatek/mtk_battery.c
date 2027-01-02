@@ -915,33 +915,38 @@ int adc_battemp(struct mtk_battery *gm, int res)
 {
 	int i = 0;
 	int res1 = 0, res2 = 0;
-	int tbatt_value = -200, tmp1 = 0, tmp2 = 0;
+	int tbatt_value = 25, tmp1 = 0, tmp2 = 0;
+	int max_idx;
 	struct fg_temp *ptable;
 
 	ptable = gm->tmp_table;
-	if (res >= ptable[0].TemperatureR) {
-		tbatt_value = -40;
-	} else if (res <= ptable[20].TemperatureR) {
-		tbatt_value = 60;
-	} else {
-		res1 = ptable[0].TemperatureR;
-		tmp1 = ptable[0].BatteryTemp;
+	if (!ptable || !gm->rbat.table_size)
+		return 25;
+	max_idx = gm->rbat.table_size - 1;
 
-		for (i = 0; i <= 20; i++) {
-			if (res >= ptable[i].TemperatureR) {
-				res2 = ptable[i].TemperatureR;
-				tmp2 = ptable[i].BatteryTemp;
-				break;
-			}
-			{	/* hidden else */
-				res1 = ptable[i].TemperatureR;
-				tmp1 = ptable[i].BatteryTemp;
-			}
+	if (res >= ptable[0].TemperatureR)
+		return ptable[0].BatteryTemp;
+	if (res <= ptable[max_idx].TemperatureR)
+		return ptable[max_idx].BatteryTemp;
+
+	res1 = ptable[0].TemperatureR;
+	tmp1 = ptable[0].BatteryTemp;
+
+	for (i = 0; i <= max_idx; i++) {
+		if (res >= ptable[i].TemperatureR) {
+			res2 = ptable[i].TemperatureR;
+			tmp2 = ptable[i].BatteryTemp;
+			break;
 		}
+		res1 = ptable[i].TemperatureR;
+		tmp1 = ptable[i].BatteryTemp;
+	}
 
+	if (res1 != res2)
 		tbatt_value = (((res - res2) * tmp1) +
 			((res1 - res) * tmp2)) / (res1 - res2);
-	}
+	else
+		tbatt_value = tmp1;
 
 	return tbatt_value;
 }
@@ -2024,6 +2029,12 @@ void fg_custom_init_from_dts(struct platform_device *dev,
 	fg_read_dts_val(np, "RBAT_PULL_UP_R", &(gm->rbat.rbat_pull_up_r), 1);
 	fg_read_dts_val(np, "RBAT_PULL_UP_VOLT",
 		&(gm->rbat.rbat_pull_up_volt), 1);
+	/* OPLUS boards use a 100k NTC (NCP15WF104F03RC) with a 100k pull-up */
+	if (gm->rbat.rbat_pull_up_r >= 100000) {
+		gm->tmp_table = fg_temp_table_100;
+		gm->rbat.table_size = ARRAY_SIZE(fg_temp_table_100);
+		gm->rbat.type = 100;
+	}
 
 	/* battery temperature, TEMPERATURE_T0 ~ T9 */
 	for (i = 0; i < fg_table_cust_data->active_table_number; i++) {
@@ -3822,6 +3833,7 @@ int battery_init(struct platform_device *pdev)
 	gm = gauge->gm;
 	gm->fixed_bat_tmp = 0xffff;
 	gm->tmp_table = fg_temp_table;
+	gm->rbat.table_size = ARRAY_SIZE(fg_temp_table);
 	gm->log_level = BMLOG_ERROR_LEVEL;
 	gm->sw_iavg_gap = 3000;
 	gm->in_sleep = false;
