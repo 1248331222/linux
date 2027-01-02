@@ -518,6 +518,66 @@
 			Hw,sim_det = <&pio 42 GPIO_ACTIVE_HIGH>;
 		};
 	};
+
+	/*
+	 * SCP sensor hub.  The stock firmware preloaded by LK owns the physical
+	 * sensors (BMI220/BMI3XY IMU, MN78911 ALS/PS, AK09918 magnetometer) and
+	 * streams samples over IPI + shared memory.  The mount matrix negates X/Y
+	 * (180 degrees around the screen normal); the same correction was
+	 * measured for the qqcandy panel in the earlier 6.12 hf_manager IIO
+	 * bring-up.
+	 */
+	sensor_hub: sensor-hub {
+		compatible = "mediatek,scp-sensorhub";
+		mount-matrix = "-1", "0", "0",
+			       "0", "-1", "0",
+			       "0", "0", "1";
+	};
+};
+
+/*
+ * qqcandy's stock SCP firmware does not reserve the Elliptic ultrasound IPI
+ * slots used on Xiaomi Rubens/Xaga.  The mailbox pin index is the cumulative
+ * message size in the pin table, so the two Elliptic entries in the generic
+ * mt6895.dtsi table shift IPI_IN_SENSOR_NOTIFY from bit 13 (0x2000) to bit
+ * 18, leaving the sensor IRQ unmatched and causing an MBOX error storm.
+ * Match the board's own stock table (no IPI_OUT/IN_ELLIPTIC_ULTRA_0).
+ */
+&scp {
+	send_table =
+		< 0 0 11>, /* IPI_OUT_AUDIO_VOW_1 */
+		<14 0  1>, /* IPI_OUT_DVFS_SET_FREQ_1 */
+		<15 0  2>, /* IPI_OUT_C_SLEEP_1 */
+		<16 0  1>, /* IPI_OUT_TEST_1 */
+		<17 1  6>, /* IPI_OUT_LOGGER_CTRL */
+		<18 1  2>, /* IPI_OUT_SCPCTL_1 */
+		< 4 2  1>, /* IPI_OUT_DVFS_SET_FREQ_0 */
+		< 5 2  2>, /* IPI_OUT_C_SLEEP_0 */
+		< 6 2  1>, /* IPI_OUT_TEST_0 */
+		<33 2 16>, /* IPI_OUT_SCP_CONNSYS */
+		< 3 3  2>, /* IPI_OUT_APCCCI_0 */
+		<26 3  9>, /* IPI_OUT_AUDIO_ULTRA_SND_0 */
+		<35 3  2>, /* IPI_OUT_C_SCP_HWVOTER_DEBUG */
+		<29 4 16>, /* IPI_OUT_SENSOR_CTRL */
+		<31 4  7>; /* IPI_OUT_SENSOR_NOTIFY */
+
+	recv_table =
+		< 1 0  2 0>, /* IPI_IN_AUDIO_VOW_ACK_1 */
+		< 2 0 26 0>, /* IPI_IN_AUDIO_VOW_1 */
+		<36 0  1 0>, /* IPI_IN_AUDIO_ACDDET_1 */
+		<15 0  1 1>, /* IPI_OUT_C_SLEEP_1 */
+		<20 1 10 0>, /* IPI_IN_SCP_ERROR_INFO_1 */
+		<21 1  6 0>, /* IPI_IN_LOGGER_CTRL */
+		<22 1  1 0>, /* IPI_IN_SCP_READY_1 */
+		< 5 2  1 1>, /* IPI_OUT_C_SLEEP_0 */
+		< 8 2 10 0>, /* IPI_IN_SCP_ERROR_INFO_0 */
+		<34 2 16 0>, /* IPI_IN_SCP_CONNSYS */
+		< 7 3  2 0>, /* IPI_IN_APCCCI_0 */
+		<28 3  5 0>, /* IPI_IN_AUDIO_ULTRA_SND_0 */
+		<27 3  2 0>, /* IPI_IN_AUDIO_ULTRA_SND_ACK_0 */
+		<35 3  4 1>, /* IPI_OUT_C_SCP_HWVOTER_DEBUG */
+		<30 4  2 0>, /* IPI_IN_SENSOR_CTRL */
+		<32 4  7 0>; /* IPI_IN_SENSOR_NOTIFY */
 };
 
 &mt6368codec {

@@ -45,7 +45,14 @@ struct sensor_comm_batch {
 	int64_t latency;
 } __packed __aligned(4);
 
+/* Stock MT6895 sensorhub firmware (e.g. qqcandy/xaga) expects 16 bytes. */
 struct sensor_comm_timesync {
+	int64_t host_timestamp;
+	int64_t host_archcounter;
+} __packed __aligned(4);
+
+/* Xiaomi Rubens additionally consumes sched_clock and RTC fields. */
+struct sensor_comm_timesync_rubens {
 	int64_t host_timestamp;
 	int64_t host_archcounter;
 	int64_t sched_clock;

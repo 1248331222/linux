@@ -29,6 +29,7 @@
 #include <linux/sched/clock.h>
 #include <linux/device.h>
 #include <linux/pm_wakeup.h>
+#include <linux/of.h>
 #include <linux/math64.h>
 #include <asm/arch_timer.h>
 
@@ -91,44 +92,58 @@ static int timesync_comm_with_nolock(void)
 	int ret = 0;
 	unsigned long flags;
 	struct sensor_comm_ctrl *ctrl = NULL;
-	struct sensor_comm_timesync *time = NULL;
+	bool rubens = of_machine_is_compatible("xiaomi,rubens");
 	int64_t now_time = 0, arch_counter = 0, schedclock = 0;
 	struct timespec64 real_time = { 0 };
 	struct rtc_time android_time;
+	unsigned int payload_len;
 
 	if (READ_ONCE(timesync_suspend_flag))
 		return 0;
 
-	ctrl = kzalloc(sizeof(*ctrl) + sizeof(*time), GFP_KERNEL);
+	payload_len = rubens ? sizeof(struct sensor_comm_timesync_rubens) :
+			       sizeof(struct sensor_comm_timesync);
+	ctrl = kzalloc(sizeof(*ctrl) + payload_len, GFP_KERNEL);
 	if (!ctrl)
 		return -ENOMEM;
 	ctrl->sensor_type = 0;
 	ctrl->command = SENS_COMM_CTRL_TIMESYNC_CMD;
-	/* Rubens also needs the full payload, including the clock and RTC fields. */
-	ctrl->length = sizeof(*time);
-	time = (struct sensor_comm_timesync *)ctrl->data;
+	ctrl->length = payload_len;
 
-	local_irq_save(flags);
-	now_time = ktime_get_boottime_ns();
-	arch_counter = __arch_counter_get_cntvct();
-	schedclock = sched_clock();
-	ktime_get_real_ts64(&real_time);
-	local_irq_restore(flags);
+	if (rubens) {
+		struct sensor_comm_timesync_rubens *time =
+			(struct sensor_comm_timesync_rubens *)ctrl->data;
 
-	time->host_timestamp = now_time;
-	time->host_archcounter = arch_counter;
-	time->sched_clock = schedclock;
-	real_time.tv_sec -= (uint64_t)sys_tz.tz_minuteswest * 60;
-	rtc_time64_to_tm(real_time.tv_sec, &android_time);
-	time->usecond = real_time.tv_nsec / 1000;
-	time->second = android_time.tm_sec;
-	time->minute = android_time.tm_min;
-	time->hour = android_time.tm_hour;
-	time->day = android_time.tm_mday;
-	time->month = android_time.tm_mon + 1;
-	pr_debug("boot %lld sched %lld android %02d-%02d %02d:%02d:%02d.%06d\n",
-		now_time, schedclock, time->month, time->day, time->hour,
-		time->minute, time->second, time->usecond);
+		local_irq_save(flags);
+		now_time = ktime_get_boottime_ns();
+		arch_counter = __arch_counter_get_cntvct();
+		schedclock = sched_clock();
+		ktime_get_real_ts64(&real_time);
+		local_irq_restore(flags);
+
+		time->host_timestamp = now_time;
+		time->host_archcounter = arch_counter;
+		time->sched_clock = schedclock;
+		real_time.tv_sec -= (uint64_t)sys_tz.tz_minuteswest * 60;
+		rtc_time64_to_tm(real_time.tv_sec, &android_time);
+		time->usecond = real_time.tv_nsec / 1000;
+		time->second = android_time.tm_sec;
+		time->minute = android_time.tm_min;
+		time->hour = android_time.tm_hour;
+		time->day = android_time.tm_mday;
+		time->month = android_time.tm_mon + 1;
+	} else {
+		struct sensor_comm_timesync *time =
+			(struct sensor_comm_timesync *)ctrl->data;
+
+		local_irq_save(flags);
+		now_time = ktime_get_boottime_ns();
+		arch_counter = __arch_counter_get_cntvct();
+		local_irq_restore(flags);
+
+		time->host_timestamp = now_time;
+		time->host_archcounter = arch_counter;
+	}
 	ret = sensor_comm_ctrl_send(ctrl, sizeof(*ctrl) + ctrl->length);
 	if (ret < 0)
 		pr_warn_ratelimited("clock sync failed: %d\n", ret);

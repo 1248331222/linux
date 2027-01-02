@@ -90,13 +90,15 @@ extern atomic_t dbg_iio_read_raw;
 extern int dbg_iio_last_type;
 
 static struct sensorhub_iio_state *als_state;
+static struct sensorhub_iio_state *prox_state;
 static struct sensorhub_iio_state *accel_state;
 static struct sensorhub_iio_state *gyro_state;
 static struct sensorhub_iio_state *mag_state;
 static struct sensorhub_iio_state *steps_state;
 
 static struct sensorhub_iio_state ** const sensorhub_iio_states[] = {
-	&als_state, &accel_state, &gyro_state, &mag_state, &steps_state,
+	&als_state, &prox_state, &accel_state, &gyro_state, &mag_state,
+	&steps_state,
 };
 
 static struct sensorhub_iio_state *sensorhub_iio_for_type(int sensor_type)
@@ -352,6 +354,17 @@ static s32 sensorhub_mag_heading(s32 mx, s32 my, s32 mz, bool compensated)
 static const struct iio_chan_spec sensorhub_als_channels[] = {
 	{
 		.type = IIO_LIGHT,
+		.info_mask_separate = BIT(IIO_CHAN_INFO_RAW) |
+				      BIT(IIO_CHAN_INFO_SCALE) |
+				      BIT(IIO_CHAN_INFO_SAMP_FREQ),
+		.scan_index = 0,
+		.scan_type = SENSORHUB_SCAN_TYPE,
+	},
+};
+
+static const struct iio_chan_spec sensorhub_prox_channels[] = {
+	{
+		.type = IIO_PROXIMITY,
 		.info_mask_separate = BIT(IIO_CHAN_INFO_RAW) |
 				      BIT(IIO_CHAN_INFO_SCALE) |
 				      BIT(IIO_CHAN_INFO_SAMP_FREQ),
@@ -852,6 +865,12 @@ int sensorhub_iio_init(struct device *parent)
 	ret = sensorhub_iio_register_one(parent, "xaga-als",
 		SENSOR_TYPE_LIGHT, sensorhub_als_channels,
 		ARRAY_SIZE(sensorhub_als_channels), &als_state);
+	if (ret < 0)
+		goto err_cb;
+
+	ret = sensorhub_iio_register_one(parent, "xaga-prox",
+		SENSOR_TYPE_PROXIMITY, sensorhub_prox_channels,
+		ARRAY_SIZE(sensorhub_prox_channels), &prox_state);
 	if (ret < 0)
 		goto err_cb;
 
