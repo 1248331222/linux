@@ -2310,6 +2310,9 @@ int mtk_cam_vidioc_s_parm(struct file *file, void *fh,
 			  struct v4l2_streamparm *a)
 {
 	struct mtk_cam_video_device *node = file_to_mtk_cam_node(file);
+	struct mtk_cam_ctx *ctx = node->ctx;
+	struct v4l2_subdev *sensor = ctx ? ctx->sensor : NULL;
+	struct v4l2_ctrl *ctrl;
 	struct v4l2_fract *tpf;
 	unsigned int fps;
 
@@ -2317,15 +2320,50 @@ int mtk_cam_vidioc_s_parm(struct file *file, void *fh,
 		return -EINVAL;
 
 	tpf = &a->parm.capture.timeperframe;
-	if (!tpf->denominator)
+	if (!tpf->denominator || !tpf->numerator)
 		return -EINVAL;
-	fps = tpf->denominator / max(tpf->numerator, 1u);
+
+	/*
+	 * GStreamer/standard V4L2 uses seconds-per-frame, e.g. 1/15.
+	 * Some MTK userspace instead passes 1/fps in numerator/denominator
+	 * order; accept both as long as we get a sane fps.
+	 */
+	if (tpf->denominator <= tpf->numerator)
+		fps = tpf->numerator / tpf->denominator;
+	else
+		fps = tpf->denominator / tpf->numerator;
 	if (fps < 1)
 		fps = 1;
-	if (fps > 120)
-		fps = 120;
+	if (fps > 240)
+		fps = 240;
 
-	/* accepted but not applied: the sensor frame rate is fixed */
+	/*
+	 * Sensor drivers expose V4L2_CID_MTK_MAX_FPS in fps*10 units and
+	 * apply it in start_streaming() after selecting the mode table.  The
+	 * sensor subdev may not be attached to ctx yet when S_PARM arrives
+	 * (before STREAMON), so walk the media graph if needed.
+	 */
+	if (!sensor && ctx)
+		sensor = mtk_cam_find_sensor(ctx, &node->vdev.entity);
+	if (sensor && sensor->ctrl_handler) {
+		ctrl = v4l2_ctrl_find(sensor->ctrl_handler,
+				      V4L2_CID_MTK_MAX_FPS);
+		if (ctrl) {
+			v4l2_ctrl_s_ctrl(ctrl, fps * 10);
+			dev_info(node->vdev.v4l2_dev->dev,
+				 "%s: requested %u fps -> sensor %s max_fps=%u\n",
+				 node->vdev.name, fps, sensor->name, fps * 10);
+		} else {
+			dev_info(node->vdev.v4l2_dev->dev,
+				 "%s: %s has no max_fps control\n",
+				 node->vdev.name, sensor->name);
+		}
+	} else {
+		dev_info(node->vdev.v4l2_dev->dev,
+			 "%s: no sensor for %u fps request\n",
+			 node->vdev.name, fps);
+	}
+
 	tpf->numerator = 1;
 	tpf->denominator = fps;
 	a->parm.capture.capability = V4L2_CAP_TIMEPERFRAME;

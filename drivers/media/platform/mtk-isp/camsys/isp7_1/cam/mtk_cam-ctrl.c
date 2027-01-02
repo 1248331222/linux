@@ -4763,7 +4763,8 @@ static void mtk_camsys_camsv_frame_start(struct mtk_camsv_device *camsv_dev,
 			if (ctx->sensor && current_state)
 				state_transition(current_state, E_STATE_SENSOR, E_STATE_OUTER);
 		} else {
-			dev_info(camsv_dev->dev, "sv apply next buffer failed");
+			dev_dbg_ratelimited(camsv_dev->dev,
+				"sv apply next buffer failed: no buffer queued\n");
 		}
 	} else {
 		mtk_cam_sv_apply_next_buffer(ctx,

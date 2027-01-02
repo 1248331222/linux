@@ -533,6 +533,12 @@
 		status = "okay";
 	};
 
+	main_camera_lens: camera-lens@a {
+		compatible = "mediatek,lc898217";
+		reg = <0x0a>;
+		vin-supply = <&fan53870_l6>;
+	};
+
 	sensor0: sensor0@10 {
 		compatible = "mediatek,imgsensor0";
 		reg = <0x10>;
@@ -561,6 +567,7 @@
 		dovdd-supply = <&mt6368_vrf18_aif>;
 		avdd-supply = <&fan53870_l3>;
 		afvdd-supply = <&fan53870_l6>;
+		lens-focus = <&main_camera_lens>;
 
 		clocks = <&topckgen CLK_TOP_UNIVPLL_192M_D32>,
 			 <&topckgen CLK_TOP_UNIVPLL_192M_D16>,

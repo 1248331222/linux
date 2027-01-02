@@ -762,6 +762,24 @@ static int imgsensor_start_streaming(struct adaptor_ctx *ctx)
 	if (ret)
 		return ret;
 
+	/*
+	 * V4L2_CID_MTK_MAX_FPS is applied by the control setter only while
+	 * the sensor is already powered.  Standard V4L2 userspace (GStreamer
+	 * / libcamera) sets S_PARM before STREAMON, so ctx->max_fps->val may
+	 * differ from the mode default when we get here.  Apply it once the
+	 * scenario table has been loaded and before streaming starts.
+	 */
+	if (ctx->max_fps && ctx->cur_mode &&
+	    ctx->max_fps->val > 0 &&
+	    ctx->max_fps->val != ctx->cur_mode->max_framerate) {
+		u64 data[2] = { ctx->cur_mode->id, ctx->max_fps->val };
+		u32 len = 0;
+
+		subdrv_call(ctx, feature_control,
+			    SENSOR_FEATURE_SET_MAX_FRAME_RATE_BY_SCENARIO,
+			    (u8 *)data, &len);
+	}
+
 #ifdef APPLY_CUSTOMIZED_VALUES_FROM_USER
 	ret = __v4l2_ctrl_handler_setup(ctx->sd.ctrl_handler);
 	if (ret)

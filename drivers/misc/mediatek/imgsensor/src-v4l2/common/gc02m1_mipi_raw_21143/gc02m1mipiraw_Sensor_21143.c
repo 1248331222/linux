@@ -40,7 +40,7 @@
 
 #define gc02m1_read_cmos_sensor_8_8(...) subdrv_i2c_rd_u8_u8(__VA_ARGS__)
 #define gc02m1_write_cmos_sensor_8_8(...) subdrv_i2c_wr_u8_u8(__VA_ARGS__)
-#define gc02m1_table_write_cmos_sensor_8(...) subdrv_i2c_wr_regs_u8(__VA_ARGS__)
+#define gc02m1_table_write_cmos_sensor_8(...) subdrv_i2c_wr_regs_u8_u8(__VA_ARGS__)
 
 /************************** Modify Following Strings for Debug **************************/
 #define PFX "gc02m1_camera_sensor"
