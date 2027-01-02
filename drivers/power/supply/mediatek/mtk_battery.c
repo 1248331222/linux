@@ -10,6 +10,7 @@
 #include <linux/interrupt.h>
 #include <linux/irq.h>
 #include <linux/irqdesc.h>	/*irq_to_desc*/
+#include <linux/irqdomain.h>
 #include <linux/kernel.h>
 #include <linux/kthread.h>	/* For Kthread_run */
 #include <linux/math64.h>
@@ -131,8 +132,16 @@ void enable_gauge_irq(struct mtk_gauge *gauge,
 	bm_debug("%s irq_no:%d:%d depth:%d\n",
 		__func__, irq, gauge->irq_no[irq],
 		desc->depth);
-	if (desc->depth == 1)
+	if (desc->depth == 1) {
+		/*
+		 * These child virqs are only used to gate the gauge interrupt
+		 * bits; they never go through request_irq(), so they miss the
+		 * normal IRQ activation.  Activate before enable_irq() or the
+		 * IRQ core warns in irq_startup().
+		 */
+		irq_domain_activate_irq(&desc->irq_data, false);
 		enable_irq(gauge->irq_no[irq]);
+	}
 }
 
 void disable_gauge_irq(struct mtk_gauge *gauge,

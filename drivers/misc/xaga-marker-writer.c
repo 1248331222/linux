@@ -42,6 +42,7 @@
 #include <linux/xaga_marker.h>
 
 #include <asm/cacheflush.h>
+#include <asm/early_ioremap.h>
 
 /* log_store reserved region: non-secure, survives the WDT reboot in DRAM */
 #define XAGA_MRDUMP_PA	0x7ffbf000UL
@@ -193,8 +194,11 @@ static int __init xaga_marker_w_late_init(void)
 	 * slot; memremap() needs the real MM/paging_init.
 	 */
 	if (xaga_early_map) {
+		void __iomem *early = xaga_mr_base;
+
 		perm = memremap(XAGA_MRDUMP_PA, XAGA_MRDUMP_SZ, MEMREMAP_WB);
 		if (perm) {
+			early_iounmap(early, XAGA_MRDUMP_SZ);
 			xaga_mr_base = perm;
 			xaga_early_map = false;
 			xaga_direct_map = true;

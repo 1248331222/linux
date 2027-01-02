@@ -133,12 +133,12 @@
 	memory {
 		device_type = "memory";
 		/*
-		 * Verified against the live device's LK FDT dump: single
-		 * 8 GiB bank @0x40000000 (mblock_info confirms the same
-		 * layout). LK still fixes this up per boot, so it also
-		 * tolerates other RAM configs of the same family.
+		 * Match this 12 GiB qqcandy's live LK FDT /memory (LK passes
+		 * 0x40000000 + 0x300000000 at boot; the early scan uses that
+		 * copy before we switch to this embedded DTB).  Keep the live
+		 * tree consistent for /proc/device-tree consumers as well.
 		 */
-		reg = <0x0 0x40000000 0x2 0x0>;
+		reg = <0x0 0x40000000 0x3 0x0>;
 	};
 
 	reserved-memory {
@@ -163,27 +163,10 @@
 		};
 
 		/*
-		 * GPU protected-memory-allocator reserve.  LK/GPU firmware
-		 * programs GPUEB GPR to hand out this 4 MiB window (the same
-		 * size as stock's protected-reserve-size) and MTEE blocks
-		 * normal-world CPU access to it: any load from this physical
-		 * range faults with "ttbr address size fault" (FSC 0).  The
-		 * stock kernel consumes it through arm,protected-memory-
-		 * allocator; mainline has no such driver, so reserve it here
-		 * or the buddy allocator will eventually hand these pages out
-		 * and oops the kernel (seen as random dc zva/dcache crashes).
-		 */
-		gpu-protected@79c00000 {
-			reg = <0x00 0x79c00000 0x00 0x400000>;
-			no-map;
-		};
-
-		/*
-		 * The remaining mblock reservations are transplanted verbatim
-		 * from the live device's LK FDT dump (qqcandy-mblock.dtsi,
-		 * 44 regions / ~609 MiB incl. TEE/GZ/BL31/SCP/modem/ADSP/APU/
-		 * consys/framebuffer). mblock-10-pstore is omitted there --
-		 * the ramoops@48090000 node above covers that exact range.
+		 * Fixed mblock reservations transplanted from the live
+		 * LK runtime FDT dump (qqcandy-mblock.dtsi: 48 fixed mblocks,
+		 * including the 12 GiB-only DRAMC rk1 and me_cmdq_reserved at
+		 * 0x33fe00000; pstore is covered by ramoops@48090000 above).
 		 */
 #include "qqcandy-mblock.dtsi"
 	};
