@@ -20,6 +20,14 @@ config LEDS_AS3645A
 	  controller. V4L2 flash API is provided as well if
 	  CONFIG_V4L2_FLASH_API is enabled.
 
+config LEDS_AW36515
+	tristate "LED support for Awinic AW36515 flash/torch"
+	depends on I2C && OF
+	select REGMAP_I2C
+	help
+	  This option enables support for the Awinic AW36515 dual-LED
+	  camera flash and torch driver.
+
 config LEDS_KTD2692
 	tristate "LED support for Kinetic KTD2692 flash LED controller"
 	depends on OF

@@ -42,6 +42,12 @@
 #define AW8697_REG_GO			0x05
 #define AW8697_REG_WAVSEQ1		0x07
 #define AW8697_REG_WAVLOOP1		0x0f
+#define AW8697_REG_BASE_ADDRH		0x21
+#define AW8697_REG_BASE_ADDRL		0x22
+#define AW8697_REG_FIFO_AEH		0x23
+#define AW8697_REG_FIFO_AEL		0x24
+#define AW8697_REG_FIFO_AFH		0x25
+#define AW8697_REG_FIFO_AFL		0x26
 #define AW8697_REG_PWMPRC		0x2d
 #define AW8697_REG_PWMDBG		0x2e
 #define AW8697_REG_BSTDBG1		0x31
@@ -729,6 +735,35 @@ static int aw8697_ram_container_update(struct aw8697 *aw8697,
 	base_addr = (data[2] << 8) | data[3];
 	aw8697->ram_base_addr = base_addr;
 	dev_info(aw8697->dev, "ram base addr 0x%04x len %d\n", base_addr, len);
+
+	/*
+	 * Program the RAM base and FIFO watermarks exactly like the vendor
+	 * driver does.  Without these the AW8697 does not accept the
+	 * waveform into its SRAM (readback returns a stale waveform and
+	 * playback effects stay disabled).
+	 */
+	ret = aw8697_i2c_write(aw8697, AW8697_REG_BASE_ADDRH, data[2]);
+	if (ret)
+		return ret;
+	ret = aw8697_i2c_write(aw8697, AW8697_REG_BASE_ADDRL, data[3]);
+	if (ret)
+		return ret;
+	ret = aw8697_i2c_write(aw8697, AW8697_REG_FIFO_AEH,
+			       (u8)((base_addr >> 1) >> 8));
+	if (ret)
+		return ret;
+	ret = aw8697_i2c_write(aw8697, AW8697_REG_FIFO_AEL,
+			       (u8)((base_addr >> 1) & 0xff));
+	if (ret)
+		return ret;
+	ret = aw8697_i2c_write(aw8697, AW8697_REG_FIFO_AFH,
+			       (u8)((base_addr - (base_addr >> 2)) >> 8));
+	if (ret)
+		return ret;
+	ret = aw8697_i2c_write(aw8697, AW8697_REG_FIFO_AFL,
+			       (u8)((base_addr - (base_addr >> 2)) & 0xff));
+	if (ret)
+		return ret;
 
 	ret = aw8697_i2c_write(aw8697, AW8697_REG_RAMADDRH, data[2]);
 	if (ret)

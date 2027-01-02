@@ -281,6 +281,17 @@
 	#size-cells = <0>;
 	clock-frequency = <400000>;
 
+	/* NXP SN100T NFC controller (PN544-class), stock i2c3 @ 0x28 */
+	nfc_nxp@28 {
+		compatible = "nxp,pn544";
+		reg = <0x28>;
+		nxp,pn544-irq-gpios = <&pio 143 0>;
+		nxp,pn544-ven-gpios = <&pio 4 0>;
+		nxp,pn544-fw-dwnld-gpios = <&pio 144 0>;
+		nxp,pn544-clkreq-gpios = <&pio 194 0>;
+		status = "okay";
+	};
+
 	fan53870_pm: fan53870@35 {
 		compatible = "onsemi,fan53870";
 		reg = <0x35>;
