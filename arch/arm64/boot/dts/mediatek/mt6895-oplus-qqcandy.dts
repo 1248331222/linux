@@ -163,6 +163,22 @@
 		};
 
 		/*
+		 * GPU protected-memory-allocator reserve.  LK/GPU firmware
+		 * programs GPUEB GPR to hand out this 4 MiB window (the same
+		 * size as stock's protected-reserve-size) and MTEE blocks
+		 * normal-world CPU access to it: any load from this physical
+		 * range faults with "ttbr address size fault" (FSC 0).  The
+		 * stock kernel consumes it through arm,protected-memory-
+		 * allocator; mainline has no such driver, so reserve it here
+		 * or the buddy allocator will eventually hand these pages out
+		 * and oops the kernel (seen as random dc zva/dcache crashes).
+		 */
+		gpu-protected@79c00000 {
+			reg = <0x00 0x79c00000 0x00 0x400000>;
+			no-map;
+		};
+
+		/*
 		 * The remaining mblock reservations are transplanted verbatim
 		 * from the live device's LK FDT dump (qqcandy-mblock.dtsi,
 		 * 44 regions / ~609 MiB incl. TEE/GZ/BL31/SCP/modem/ADSP/APU/
