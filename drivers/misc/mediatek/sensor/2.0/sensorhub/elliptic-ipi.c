@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /* MT6895 firmware reserves a fixed receive slot even without an ultrasonic client. */
+#include <linux/of.h>
 #include <linux/soc/mediatek/mtk_tinysys_ipi.h>
 
 #include "scp.h"
@@ -21,6 +22,10 @@ static int elliptic_ipi_receive(unsigned int id, void *priv, void *data,
 void elliptic_ipi_register(void)
 {
 	int ret;
+
+	/* qqcandy stock SCP firmware has no Elliptic IPI pin in its table. */
+	if (of_machine_is_compatible("oplus,qqcandy"))
+		return;
 
 	ret = mtk_ipi_register(&scp_ipidev, IPI_IN_ELLIPTIC_ULTRA_0,
 			       elliptic_ipi_receive, NULL, elliptic_payload);

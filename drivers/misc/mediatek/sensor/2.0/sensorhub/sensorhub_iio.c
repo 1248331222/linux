@@ -11,11 +11,12 @@
  *
  * Five devices are registered (all fed by SCP samples, enabled lazily on
  * the first read):
- *   - "xaga-als"   : in_illuminance_raw / _scale      (ambient light)
- *   - "xaga-accel" : in_accel_{x,y,z}_raw / _scale    (screen rotation)
- *   - "xaga-gyro"  : in_anglvel_{x,y,z}_raw / _scale  (LSM6DSO gyro)
- *   - "xaga-mag"   : in_magn_{x,y,z}_raw / _scale     (AK09919 compass)
- *   - "xaga-steps" : in_count_raw                     (SCP step counter)
+ *   - "<board>-als"   : in_illuminance_raw / _scale      (ambient light)
+ *   - "<board>-prox"  : in_proximity_raw / _scale        (proximity)
+ *   - "<board>-accel" : in_accel_{x,y,z}_raw / _scale    (screen rotation)
+ *   - "<board>-gyro"  : in_anglvel_{x,y,z}_raw / _scale  (gyroscope)
+ *   - "<board>-mag"   : in_magn_{x,y,z}_raw / _scale     (magnetometer)
+ *   - "<board>-steps" : in_count_raw                     (SCP step counter)
  *
  * Values are reported exactly as the firmware sends them, with the firmware's
  * per-sensor gain published as the channel scale. The raw/gain convention is
@@ -852,8 +853,32 @@ static int sensorhub_iio_register_one(struct device *parent,
 	return 0;
 }
 
+static const char *sensorhub_iio_prefix(void)
+{
+	if (of_machine_is_compatible("oplus,qqcandy"))
+		return "qqcandy";
+	if (of_machine_is_compatible("xiaomi,rubens"))
+		return "rubens";
+	return "xaga";
+}
+
+static int sensorhub_iio_register_named(struct device *parent,
+		const char *prefix, const char *suffix, int sensor_type,
+		const struct iio_chan_spec *channels, int num_chans,
+		struct sensorhub_iio_state **out)
+{
+	char *name = devm_kasprintf(parent, GFP_KERNEL, "%s-%s",
+				    prefix, suffix);
+
+	if (!name)
+		return -ENOMEM;
+	return sensorhub_iio_register_one(parent, name, sensor_type,
+					  channels, num_chans, out);
+}
+
 int sensorhub_iio_init(struct device *parent)
 {
+	const char *prefix = sensorhub_iio_prefix();
 	int ret;
 
 	ret = sensorhub_register_sample_cb(sensorhub_iio_sample_cb);
@@ -862,37 +887,37 @@ int sensorhub_iio_init(struct device *parent)
 		return ret;
 	}
 
-	ret = sensorhub_iio_register_one(parent, "xaga-als",
+	ret = sensorhub_iio_register_named(parent, prefix, "als",
 		SENSOR_TYPE_LIGHT, sensorhub_als_channels,
 		ARRAY_SIZE(sensorhub_als_channels), &als_state);
 	if (ret < 0)
 		goto err_cb;
 
-	ret = sensorhub_iio_register_one(parent, "xaga-prox",
+	ret = sensorhub_iio_register_named(parent, prefix, "prox",
 		SENSOR_TYPE_PROXIMITY, sensorhub_prox_channels,
 		ARRAY_SIZE(sensorhub_prox_channels), &prox_state);
 	if (ret < 0)
 		goto err_cb;
 
-	ret = sensorhub_iio_register_one(parent, "xaga-accel",
+	ret = sensorhub_iio_register_named(parent, prefix, "accel",
 		SENSOR_TYPE_ACCELEROMETER, sensorhub_accel_channels,
 		ARRAY_SIZE(sensorhub_accel_channels), &accel_state);
 	if (ret < 0)
 		goto err_cb;
 
-	ret = sensorhub_iio_register_one(parent, "xaga-gyro",
+	ret = sensorhub_iio_register_named(parent, prefix, "gyro",
 		SENSOR_TYPE_GYROSCOPE, sensorhub_gyro_channels,
 		ARRAY_SIZE(sensorhub_gyro_channels), &gyro_state);
 	if (ret < 0)
 		goto err_cb;
 
-	ret = sensorhub_iio_register_one(parent, "xaga-mag",
+	ret = sensorhub_iio_register_named(parent, prefix, "mag",
 		SENSOR_TYPE_MAGNETIC_FIELD, sensorhub_mag_channels,
 		ARRAY_SIZE(sensorhub_mag_channels), &mag_state);
 	if (ret < 0)
 		goto err_cb;
 
-	ret = sensorhub_iio_register_one(parent, "xaga-steps",
+	ret = sensorhub_iio_register_named(parent, prefix, "steps",
 		SENSOR_TYPE_STEP_COUNTER, sensorhub_steps_channels,
 		ARRAY_SIZE(sensorhub_steps_channels), &steps_state);
 	if (ret < 0)
