@@ -2,10 +2,12 @@
 /*
  * Awinic AW36515 dual-LED camera flash/torch driver.
  *
- * The qqcandy board has the AW36515 at i2c6 @ 0x63 with HWEN on GPIO122
- * (driven through the "default"/"hwen_high"/"hwen_low" pinctrl states).
- * Register layout and brightness/timeout encodings follow the OPLUS
- * vendor V4L2 driver for this part.
+ * The qqcandy board has the AW36515 at i2c6 @ 0x63 with GPIO122 wired to
+ * the driver's HWEN/STROBE line (driven through the "default"/"hwen_high"/
+ * "hwen_low" pinctrl states).  Only LED1 is populated on this board; LED2
+ * is open, so enabling LED2 makes the boost hit OVP, which clears the mode
+ * bits in REG_ENABLE and leaves the torch off.  Register layout and
+ * brightness/timeout encodings follow the AW36515 datasheet.
  */
 
 #include <linux/delay.h>
@@ -20,10 +22,11 @@
 #define AW36515_NAME		"aw36515"
 
 #define REG_ENABLE		0x01
-#define REG_LED0_FLASH_BR	0x03
-#define REG_LED1_FLASH_BR	0x04
-#define REG_LED0_TORCH_BR	0x05
-#define REG_LED1_TORCH_BR	0x06
+#define REG_LED1_FLASH_BR	0x03
+#define REG_LED2_FLASH_BR	0x04
+#define REG_LED1_TORCH_BR	0x05
+#define REG_LED2_TORCH_BR	0x06
+#define REG_BOOST_CFG		0x07
 #define REG_FLASH_TOUT		0x08
 #define REG_FLAG1		0x0a
 #define REG_FLAG2		0x0b
@@ -31,13 +34,22 @@
 #define AW36515_MODE_SHDN	0x00
 #define AW36515_MODE_TORCH	0x08
 #define AW36515_MODE_FLASH	0x0c
-#define AW36515_MODE_MASK	0x0c
-#define AW36515_LED_EN_MASK	0x02 /* only LED1 is populated/working on qqcandy */
+#define AW36515_MODE_MASK	(0x03 << 2)
+#define AW36515_LED1_EN		BIT(0) /* populated LED */
+#define AW36515_LED2_EN		BIT(1) /* unpopulated on qqcandy: trips OVP */
+#define AW36515_LED_ALL_MASK	(AW36515_LED1_EN | AW36515_LED2_EN)
+#define AW36515_TX_EN		BIT(7)
 
-#define AW36515_FAULT_TIMEOUT		BIT(0)
-#define AW36515_FAULT_THERMAL		BIT(2)
-#define AW36515_FAULT_LED1_SHORT	BIT(4)
-#define AW36515_FAULT_LED0_SHORT	BIT(5)
+/* Flags1 (0x0a) */
+#define AW36515_FLAG1_TIMEOUT	BIT(0)
+#define AW36515_FLAG1_UVLO	BIT(1)
+#define AW36515_FLAG1_THERMAL	BIT(2)
+#define AW36515_FLAG1_CURRENT_LIMIT BIT(3)
+#define AW36515_FLAG1_LED2_SHORT	BIT(4)
+#define AW36515_FLAG1_LED1_SHORT	BIT(5)
+#define AW36515_FLAG1_VOUT_SHORT	BIT(6)
+/* Flags2 (0x0b) */
+#define AW36515_FLAG2_OVP	BIT(1)
 
 #define AW36515_FLASH_BRT_MIN	3910
 #define AW36515_FLASH_BRT_STEP	7830
@@ -53,10 +65,10 @@
 	((a) < AW36515_TORCH_BRT_MIN ? 0 : \
 	 (((a) - AW36515_TORCH_BRT_MIN) / AW36515_TORCH_BRT_STEP))
 
-#define AW36515_TOUT_MIN_US	200
-#define AW36515_TOUT_STEP_US	200
-#define AW36515_TOUT_MAX_US	1600
-#define AW36515_TOUT_DEFAULT_US	400
+#define AW36515_TOUT_MIN_US	40000
+#define AW36515_TOUT_MAX_US	1600000
+#define AW36515_TOUT_STEP_US	40000
+#define AW36515_TOUT_DEFAULT_US	400000
 
 enum aw36515_mode {
 	AW36515_OFF = 0,
@@ -75,6 +87,7 @@ struct aw36515 {
 	enum aw36515_mode mode;
 	u32 flash_brt_ua;
 	u32 timeout_us;
+	enum led_brightness torch_brightness;
 	bool powered;
 };
 
@@ -101,21 +114,75 @@ static int aw36515_hwen(struct aw36515 *aw, bool on)
 	return ret;
 }
 
-static int aw36515_hw_init(struct aw36515 *aw)
+static u8 aw36515_tout_to_reg(u32 timeout_us)
 {
-	u8 tout = 0x07 + (AW36515_TOUT_DEFAULT_US / AW36515_TOUT_STEP_US);
+	u32 ms = clamp_val(DIV_ROUND_UP(timeout_us, 1000), 40, 1600);
+
+	if (ms <= 400)
+		return (ms - 40) / 40;
+	return 9 + (ms - 400) / 200;
+}
+
+/*
+ * Reading Flags1 clears the latched fault flags; reading Flags2 clears the
+ * OVP fault.  A latched fault blocks the chip from accepting mode bits.
+ */
+static int aw36515_clear_faults(struct aw36515 *aw)
+{
+	unsigned int flags;
 	int ret;
 
-	ret = regmap_write(aw->regmap, REG_FLASH_TOUT, tout);
+	ret = regmap_read(aw->regmap, REG_FLAG1, &flags);
 	if (ret)
 		return ret;
-	ret = regmap_write(aw->regmap, REG_ENABLE, AW36515_MODE_SHDN);
+	return regmap_read(aw->regmap, REG_FLAG2, &flags);
+}
+
+static int aw36515_set_mode_locked(struct aw36515 *aw, u8 mode, u8 led_en)
+{
+	const unsigned int mask = AW36515_MODE_MASK | AW36515_LED_ALL_MASK;
+	unsigned int val;
+	int ret;
+
+	ret = aw36515_clear_faults(aw);
 	if (ret)
 		return ret;
-	/* match the vendor init: clear LED0 output-enable latch bits */
-	regmap_update_bits(aw->regmap, REG_LED0_TORCH_BR, 0x80, 0x00);
-	regmap_update_bits(aw->regmap, REG_LED0_FLASH_BR, 0x80, 0x00);
+	ret = regmap_update_bits(aw->regmap, REG_ENABLE, mask,
+				 mode | led_en);
+	if (ret)
+		return ret;
+	/* The mode bits are cleared by the chip on any protection event. */
+	ret = regmap_read(aw->regmap, REG_ENABLE, &val);
+	if (ret)
+		return ret;
+	if ((val & mask) != (mode | led_en)) {
+		dev_err(aw->dev, "mode 0x%02x did not latch (REG_ENABLE=0x%02x)\n",
+			mode | led_en, val);
+		return -EIO;
+	}
 	return 0;
+}
+
+static int aw36515_hw_init(struct aw36515 *aw)
+{
+	int ret;
+
+	ret = aw36515_clear_faults(aw);
+	if (ret)
+		return ret;
+	ret = regmap_update_bits(aw->regmap, REG_ENABLE,
+				 AW36515_TX_EN | AW36515_MODE_MASK |
+				 AW36515_LED_ALL_MASK, AW36515_TX_EN);
+	if (ret)
+		return ret;
+	ret = regmap_write(aw->regmap, REG_FLASH_TOUT,
+			   aw36515_tout_to_reg(AW36515_TOUT_DEFAULT_US));
+	if (ret)
+		return ret;
+	ret = regmap_write(aw->regmap, REG_LED1_TORCH_BR, 0);
+	if (ret)
+		return ret;
+	return regmap_write(aw->regmap, REG_LED1_FLASH_BR, 0);
 }
 
 static int aw36515_power_on(struct aw36515 *aw)
@@ -141,10 +208,42 @@ static void aw36515_power_off_locked(struct aw36515 *aw)
 {
 	if (!aw->powered)
 		return;
-	regmap_write(aw->regmap, REG_ENABLE, AW36515_MODE_SHDN);
+	regmap_update_bits(aw->regmap, REG_ENABLE,
+			   AW36515_MODE_MASK | AW36515_LED_ALL_MASK,
+			   AW36515_MODE_SHDN);
 	aw36515_hwen(aw, false);
 	aw->powered = false;
 	aw->mode = AW36515_OFF;
+	aw->torch_brightness = 0;
+}
+
+/* A flash timeout or protection event clears the chip's mode bits. */
+static int aw36515_refresh_mode_locked(struct aw36515 *aw)
+{
+	unsigned int val;
+	int ret;
+
+	if (!aw->powered) {
+		aw->mode = AW36515_OFF;
+		aw->torch_brightness = 0;
+		return 0;
+	}
+	ret = regmap_read(aw->regmap, REG_ENABLE, &val);
+	if (ret)
+		return ret;
+	switch (val & AW36515_MODE_MASK) {
+	case AW36515_MODE_TORCH:
+		aw->mode = AW36515_TORCH;
+		break;
+	case AW36515_MODE_FLASH:
+		aw->mode = AW36515_FLASH;
+		break;
+	default:
+		aw->mode = AW36515_OFF;
+		aw->torch_brightness = 0;
+		break;
+	}
+	return 0;
 }
 
 static int aw36515_torch_set(struct led_classdev *lcdev,
@@ -152,11 +251,13 @@ static int aw36515_torch_set(struct led_classdev *lcdev,
 {
 	struct led_classdev_flash *fled = lcdev_to_flcdev(lcdev);
 	struct aw36515 *aw = container_of(fled, struct aw36515, flash);
-	u32 ua;
 	u8 brt;
 	int ret;
 
 	mutex_lock(&aw->lock);
+	ret = aw36515_refresh_mode_locked(aw);
+	if (ret)
+		goto out;
 	if (aw->mode == AW36515_FLASH) {
 		ret = -EBUSY;
 		goto out;
@@ -170,34 +271,40 @@ static int aw36515_torch_set(struct led_classdev *lcdev,
 	if (ret)
 		goto out;
 
-	/* torch brightness is exposed in mA-like 0..255 steps */
-	ua = AW36515_TORCH_BRT_MIN +
-	     (u32)(brightness - 1) * AW36515_TORCH_BRT_STEP * 4;
-	if (ua > AW36515_TORCH_BRT_MAX)
-		ua = AW36515_TORCH_BRT_MAX;
-	brt = AW36515_TORCH_BRT_TO_REG(ua) & 0x7f;
+	/* Torch brightness is an 8-bit code: 0.98 mA + code * 1.96 mA. */
+	brt = min_t(unsigned int, (unsigned int)brightness, 255);
 
-	ret = regmap_write(aw->regmap, REG_LED0_TORCH_BR, brt);
-	if (ret)
-		goto out;
 	ret = regmap_write(aw->regmap, REG_LED1_TORCH_BR, brt);
 	if (ret)
 		goto out;
-	ret = regmap_update_bits(aw->regmap, REG_ENABLE,
-				 AW36515_MODE_MASK | AW36515_LED_EN_MASK,
-				 AW36515_MODE_TORCH | AW36515_LED_EN_MASK);
-	if (!ret)
+	ret = aw36515_set_mode_locked(aw, AW36515_MODE_TORCH,
+				      AW36515_LED1_EN);
+	if (!ret) {
 		aw->mode = AW36515_TORCH;
+		aw->torch_brightness = brightness;
+	}
 out:
 	mutex_unlock(&aw->lock);
 	return ret;
+}
+
+static enum led_brightness aw36515_torch_get(struct led_classdev *lcdev)
+{
+	struct led_classdev_flash *fled = lcdev_to_flcdev(lcdev);
+	struct aw36515 *aw = container_of(fled, struct aw36515, flash);
+	enum led_brightness brightness;
+
+	mutex_lock(&aw->lock);
+	brightness = aw->mode == AW36515_TORCH ? aw->torch_brightness : 0;
+	mutex_unlock(&aw->lock);
+	return brightness;
 }
 
 static int aw36515_flash_brightness_set(struct led_classdev_flash *fled,
 					u32 brightness)
 {
 	struct aw36515 *aw = container_of(fled, struct aw36515, flash);
-	u8 brt = AW36515_FLASH_BRT_TO_REG(brightness) & 0x7f;
+	u8 brt = AW36515_FLASH_BRT_TO_REG(brightness);
 	int ret;
 
 	mutex_lock(&aw->lock);
@@ -206,9 +313,7 @@ static int aw36515_flash_brightness_set(struct led_classdev_flash *fled,
 		ret = 0;
 		goto out;
 	}
-	ret = regmap_write(aw->regmap, REG_LED0_FLASH_BR, brt);
-	if (!ret)
-		ret = regmap_write(aw->regmap, REG_LED1_FLASH_BR, brt);
+	ret = regmap_write(aw->regmap, REG_LED1_FLASH_BR, brt);
 out:
 	mutex_unlock(&aw->lock);
 	return ret;
@@ -232,11 +337,11 @@ static int aw36515_strobe_set(struct led_classdev_flash *fled, bool state)
 	mutex_lock(&aw->lock);
 	if (!state) {
 		if (aw->mode == AW36515_FLASH) {
-			regmap_write(aw->regmap, REG_ENABLE,
-				     AW36515_MODE_SHDN);
+			regmap_update_bits(aw->regmap, REG_ENABLE,
+					   AW36515_MODE_MASK | AW36515_LED_ALL_MASK,
+					   AW36515_MODE_SHDN);
 			aw->mode = AW36515_OFF;
 		}
-		/* keep rail up for torch? no; power off */
 		aw36515_power_off_locked(aw);
 		ret = 0;
 		goto out;
@@ -244,16 +349,12 @@ static int aw36515_strobe_set(struct led_classdev_flash *fled, bool state)
 	ret = aw36515_power_on(aw);
 	if (ret)
 		goto out;
-	brt = AW36515_FLASH_BRT_TO_REG(aw->flash_brt_ua) & 0x7f;
-	ret = regmap_write(aw->regmap, REG_LED0_FLASH_BR, brt);
-	if (ret)
-		goto out;
+	brt = AW36515_FLASH_BRT_TO_REG(aw->flash_brt_ua);
 	ret = regmap_write(aw->regmap, REG_LED1_FLASH_BR, brt);
 	if (ret)
 		goto out;
-	ret = regmap_update_bits(aw->regmap, REG_ENABLE,
-				 AW36515_MODE_MASK | AW36515_LED_EN_MASK,
-				 AW36515_MODE_FLASH | AW36515_LED_EN_MASK);
+	ret = aw36515_set_mode_locked(aw, AW36515_MODE_FLASH,
+				      AW36515_LED1_EN);
 	if (!ret)
 		aw->mode = AW36515_FLASH;
 out:
@@ -264,9 +365,13 @@ out:
 static int aw36515_strobe_get(struct led_classdev_flash *fled, bool *state)
 {
 	struct aw36515 *aw = container_of(fled, struct aw36515, flash);
+	int ret;
 
-	*state = aw->mode == AW36515_FLASH;
-	return 0;
+	mutex_lock(&aw->lock);
+	ret = aw36515_refresh_mode_locked(aw);
+	*state = !ret && aw->mode == AW36515_FLASH;
+	mutex_unlock(&aw->lock);
+	return ret;
 }
 
 static int aw36515_timeout_set(struct led_classdev_flash *fled, u32 timeout)
@@ -275,11 +380,8 @@ static int aw36515_timeout_set(struct led_classdev_flash *fled, u32 timeout)
 	u8 tout;
 	int ret;
 
-	if (timeout < AW36515_TOUT_MIN_US)
-		timeout = AW36515_TOUT_MIN_US;
-	if (timeout > AW36515_TOUT_MAX_US)
-		timeout = AW36515_TOUT_MAX_US;
-	tout = 0x07 + (timeout / AW36515_TOUT_STEP_US);
+	timeout = clamp(timeout, AW36515_TOUT_MIN_US, AW36515_TOUT_MAX_US);
+	tout = aw36515_tout_to_reg(timeout);
 
 	mutex_lock(&aw->lock);
 	aw->timeout_us = timeout;
@@ -294,7 +396,7 @@ static int aw36515_timeout_set(struct led_classdev_flash *fled, u32 timeout)
 static int aw36515_fault_get(struct led_classdev_flash *fled, u32 *fault)
 {
 	struct aw36515 *aw = container_of(fled, struct aw36515, flash);
-	u32 flags = 0, led_faults = 0;
+	u32 flags1 = 0, flags2 = 0, led_faults = 0;
 	int ret;
 
 	mutex_lock(&aw->lock);
@@ -303,17 +405,26 @@ static int aw36515_fault_get(struct led_classdev_flash *fled, u32 *fault)
 		mutex_unlock(&aw->lock);
 		return 0;
 	}
-	ret = regmap_read(aw->regmap, REG_FLAG1, &flags);
+	ret = regmap_read(aw->regmap, REG_FLAG1, &flags1);
+	if (!ret)
+		ret = regmap_read(aw->regmap, REG_FLAG2, &flags2);
 	mutex_unlock(&aw->lock);
 	if (ret)
 		return ret;
 
-	if (flags & AW36515_FAULT_TIMEOUT)
+	if (flags1 & AW36515_FLAG1_TIMEOUT)
 		led_faults |= LED_FAULT_TIMEOUT;
-	if (flags & AW36515_FAULT_THERMAL)
+	if (flags1 & AW36515_FLAG1_UVLO)
+		led_faults |= LED_FAULT_UNDER_VOLTAGE;
+	if (flags1 & AW36515_FLAG1_THERMAL)
 		led_faults |= LED_FAULT_OVER_TEMPERATURE;
-	if (flags & (AW36515_FAULT_LED0_SHORT | AW36515_FAULT_LED1_SHORT))
+	if (flags1 & AW36515_FLAG1_CURRENT_LIMIT)
+		led_faults |= LED_FAULT_OVER_CURRENT;
+	if (flags1 & (AW36515_FLAG1_LED1_SHORT | AW36515_FLAG1_LED2_SHORT |
+		      AW36515_FLAG1_VOUT_SHORT))
 		led_faults |= LED_FAULT_SHORT_CIRCUIT;
+	if (flags2 & AW36515_FLAG2_OVP)
+		led_faults |= LED_FAULT_OVER_VOLTAGE;
 	*fault = led_faults;
 	return 0;
 }
@@ -367,7 +478,9 @@ static int aw36515_probe(struct i2c_client *client)
 
 	aw->flash.led_cdev.name = "aw36515:flash";
 	aw->flash.led_cdev.max_brightness = 255;
+	aw->flash.led_cdev.brightness = 0;
 	aw->flash.led_cdev.brightness_set_blocking = aw36515_torch_set;
+	aw->flash.led_cdev.brightness_get = aw36515_torch_get;
 	aw->flash.led_cdev.flags |= LED_DEV_CAP_FLASH;
 	aw->flash.ops = &aw36515_flash_ops;
 
